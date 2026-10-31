@@ -1,0 +1,72 @@
+#!/bin/bash
+
+# Retail demo mode. Reboots the unit every night at midnight, device local time,
+# and restores the demo state on every boot before the API and miner start (see
+# demo_reset.js).
+#
+#   sudo bash /opt/apolloapi/backend/utils/demo_store enable [timezone]
+#   sudo bash /opt/apolloapi/backend/utils/demo_store disable
+#
+# timezone is an IANA name such as America/New_York. Without it, the unit's
+# current timezone decides when midnight is.
+
+YELLOW='\033[1;33m'
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+NC='\033[0m'
+
+APOLLO_DIR=/opt/apolloapi
+UNIT=apollo-demo-reset.service
+UNIT_FILE=/etc/systemd/system/$UNIT
+CRON_FILE=/etc/cron.d/apollo-demo-store
+
+if [ "$EUID" -ne 0 ]; then
+    echo -e "${RED}Demo store script must be run by root or with sudo${NC}"
+    exit 1
+fi
+
+case "$1" in
+    enable)
+        if [ -n "$2" ]; then
+            timedatectl set-timezone "$2" || exit 1
+        fi
+
+        cat > "$UNIT_FILE" <<EOF
+[Unit]
+Description=Apollo retail demo reset
+Before=apollo-api.service apollo-miner.service
+
+[Service]
+Type=oneshot
+User=futurebit
+WorkingDirectory=$APOLLO_DIR
+Environment=NODE_ENV=production
+ExecStart=/usr/local/nvm/versions/node/v21.6.2/bin/node $APOLLO_DIR/backend/utils/demo_reset.js
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+        cat > "$CRON_FILE" <<EOF
+# Retail demo mode, installed by $APOLLO_DIR/backend/utils/demo_store
+0 0 * * * root /sbin/reboot
+EOF
+
+        systemctl daemon-reload
+        systemctl enable "$UNIT" || exit 1
+
+        echo -e "${GREEN} ---> Demo mode enabled, rebooting nightly at midnight $(timedatectl show -p Timezone --value)${NC}"
+        echo -e "${YELLOW} ---> Rebooting to apply the demo state${NC}"
+        reboot
+        ;;
+    disable)
+        systemctl disable "$UNIT"
+        rm -f "$UNIT_FILE" "$CRON_FILE"
+        systemctl daemon-reload
+        echo -e "${GREEN} ---> Demo mode disabled, current settings kept${NC}"
+        ;;
+    *)
+        echo "Usage: $0 enable [timezone] | disable"
+        exit 1
+        ;;
+esac
