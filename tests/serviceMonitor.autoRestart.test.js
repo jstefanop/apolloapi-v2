@@ -18,10 +18,11 @@ jest.mock('child_process', () => ({
     if (!/is-active/.test(cmd)) return cb(null, { stdout: '', stderr: '' });
     const value = global.__systemd;
     if (value === 'active') return cb(null, { stdout: 'active\n', stderr: '' });
+    // Like the real one: exit 3 for every state but active, printing the state.
     const err = new Error(value);
-    err.code = value === 'inactive' ? 3 : 1;
-    err.stdout = value;
-    return cb(err, { stdout: value, stderr: '' });
+    err.code = 3;
+    err.stdout = `${value}\n`;
+    return cb(err, { stdout: err.stdout, stderr: '' });
   },
 }));
 

@@ -20,6 +20,7 @@ beforeAll(() => {
 afterAll(() => publishSpy?.mockRestore());
 
 // The decision under test reads systemd, so drive `systemctl is-active` from here.
+// Like the real one it exits 3 for every state but active, printing the state.
 jest.mock('child_process', () => ({
   exec: (cmd, cb) => {
     if (typeof cb !== 'function') return;
@@ -27,9 +28,9 @@ jest.mock('child_process', () => ({
     const value = global.__systemd || 'inactive';
     if (value === 'active') return cb(null, { stdout: 'active\n', stderr: '' });
     const err = new Error(value);
-    err.code = value === 'failed' ? 4 : value === 'inactive' ? 3 : 1;
-    err.stdout = value;
-    return cb(err, { stdout: value, stderr: '' });
+    err.code = 3;
+    err.stdout = `${value}\n`;
+    return cb(err, { stdout: err.stdout, stderr: '' });
   },
 }));
 
@@ -149,5 +150,52 @@ describe('a service in flight', () => {
     await run();
 
     expect((await readSolo()).status).toBe('offline');
+  });
+});
+
+// The exit code is the same for all of these, so the state is what is printed.
+describe('the state systemd reports', () => {
+  const settled = { status: 'online', requested_status: 'online', requested_at: secondsAgo(200) };
+
+  it('reads a failed unit as an error', async () => {
+    global.__systemd = 'failed';
+    await setSolo(settled);
+
+    await run({ autoStart: false });
+
+    expect((await readSolo()).status).toBe('error');
+  });
+
+  // Restart=always holds a crashed unit in `activating` for its restart delay.
+  // Read as stopped, that flipped the request to offline as a "manual stop".
+  it('reads a unit waiting to restart as pending, and keeps the request', async () => {
+    global.__systemd = 'activating';
+    await setSolo(settled);
+
+    await run();
+
+    const row = await readSolo();
+    expect(row.status).toBe('pending');
+    expect(row.requested_status).toBe('online');
+  });
+
+  it('keeps a node that is still stopping pending once its RPC has gone', async () => {
+    delete process.env.BITCOIN_NODE_HOST;
+    global.__systemd = 'deactivating';
+    await knex('service_status').where({ service_name: 'node' }).del();
+    await knex('service_status').insert({
+      service_name: 'node',
+      status: 'pending',
+      requested_status: 'offline',
+      requested_at: secondsAgo(200),
+    });
+    const monitor = monitorFactory(knex, {
+      node: { checkOnline: async () => ({ online: { status: 'offline' } }) },
+    });
+
+    await monitor.checkServiceStatus('node');
+
+    const row = await knex('service_status').where({ service_name: 'node' }).first();
+    expect(row.status).toBe('pending');
   });
 });
