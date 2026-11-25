@@ -28,6 +28,11 @@ case "${BOARD_NAME:-}" in
         remove_env_var "NEXT_PUBLIC_USB_MINERS"
         echo "Detected Apollo III chassis"
         ;;
+    "Apollo 3 Standard")
+        set_env_var "NEXT_PUBLIC_CHASSIS" "apollo-iii-standard"
+        remove_env_var "NEXT_PUBLIC_USB_MINERS"
+        echo "Detected Apollo III Standard chassis"
+        ;;
     "Solo Node")
         set_env_var "NEXT_PUBLIC_CHASSIS" "solo-node"
 

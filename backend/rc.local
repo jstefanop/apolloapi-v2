@@ -17,7 +17,7 @@ if [ -f /etc/armbian-release ]; then
     . /etc/armbian-release
 fi
 
-if [ "$BOARD_NAME" = "Solo Node" ] || [ "$BOARD_NAME" = "Apollo 3" ]; then
+if [ "$BOARD_NAME" = "Solo Node" ] || [ "$BOARD_NAME" = "Apollo 3" ] || [ "$BOARD_NAME" = "Apollo 3 Standard" ]; then
     # Set the UI mode for Solo Node and Apollo III boards
     /opt/apolloapi/backend/utils/set_UI_mode.sh
 else
