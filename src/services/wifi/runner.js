@@ -1,4 +1,5 @@
 const { spawn } = require('child_process');
+const path = require('path');
 const { fixtureFor } = require('./devFixtures');
 
 // Every nmcli invocation goes through here, and it takes an argv ARRAY.
@@ -14,6 +15,13 @@ const { fixtureFor } = require('./devFixtures');
 // GraphQL request that never answers.
 
 const DEFAULT_TIMEOUT_MS = 30000;
+
+// Stands in for the Wi-Fi key in `args`; the key itself is passed as `secret`.
+// sudo logs its command line, so under sudo the key goes to nmcli_secret on
+// stdin and only this reaches the log. Longer than an SSID can be (32 bytes),
+// so it can never be one.
+const SECRET = '@@apollo-wifi-key-supplied-on-stdin@@';
+const NMCLI_SECRET = path.resolve(__dirname, '../../../backend/utils/nmcli_secret');
 
 class NmcliError extends Error {
   constructor(message, { code, output, timedOut = false } = {}) {
@@ -32,13 +40,24 @@ class NmcliError extends Error {
 // nmcli keeps is from the last scan, and a value that moves every second is
 // exactly what a stale cache reports wrongly. Everything else here — argv array,
 // timeout, kill escalation — is worth keeping for it too.
-const run = (args, { timeoutMs = DEFAULT_TIMEOUT_MS, sudo = null, bin = 'nmcli' } = {}) =>
+const run = (args, { timeoutMs = DEFAULT_TIMEOUT_MS, sudo = null, bin = 'nmcli', secret = null } = {}) =>
   new Promise((resolve, reject) => {
     const useSudo = sudo === null ? process.env.NODE_ENV === 'production' : sudo;
+    const viaStdin = useSudo && args.includes(SECRET);
+    const plain = viaStdin ? args : args.map((a) => (a === SECRET ? secret : a));
     const cmd = useSudo ? 'sudo' : bin;
-    const argv = useSudo ? [bin, ...args] : args;
+    const argv = viaStdin
+      ? ['bash', NMCLI_SECRET, SECRET, ...args]
+      : useSudo
+        ? [bin, ...plain]
+        : plain;
 
-    const child = spawn(cmd, argv, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, argv, { stdio: [viaStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+    if (viaStdin) {
+      // EPIPE when the child is gone before reading; its exit reports that.
+      child.stdin.on('error', () => {});
+      child.stdin.end(secret);
+    }
 
     let stdout = '';
     let stderr = '';
@@ -108,4 +127,4 @@ const run = (args, { timeoutMs = DEFAULT_TIMEOUT_MS, sudo = null, bin = 'nmcli' 
     });
   });
 
-module.exports = { run, NmcliError, DEFAULT_TIMEOUT_MS };
+module.exports = { run, NmcliError, DEFAULT_TIMEOUT_MS, SECRET };
