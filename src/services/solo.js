@@ -250,10 +250,13 @@ class SoloService {
   // that is really down (failed, inactive) is an error for the caller.
   async _stillComing() {
     try {
-      const { stdout } = await this._execCommand('systemctl show -p ActiveState,SubState ckpool');
+      const { stdout } = await this._execCommand('systemctl show -p ActiveState,SubState,Job ckpool');
       const state = /ActiveState=(\S+)/.exec(stdout || '')?.[1];
       // `deactivating`: the stop of a restart is still running.
-      return ['activating', 'deactivating', 'reloading'].includes(state);
+      if (['activating', 'deactivating', 'reloading'].includes(state)) return true;
+      // A start queued behind node.service (ckpool is After= it) leaves the
+      // unit `inactive` with only the job to show for it.
+      return /^Job=[1-9]\d*$/m.test(stdout || '');
     } catch (_) {
       return false;
     }
