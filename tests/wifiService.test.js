@@ -3,7 +3,8 @@ const { EventEmitter } = require('events');
 
 jest.mock('child_process', () => ({ spawn: jest.fn(), exec: jest.fn() }));
 const { spawn } = require('child_process');
-const { run } = require('../src/services/wifi/runner');
+const fs = require('fs');
+const { run, SECRET } = require('../src/services/wifi/runner');
 
 // A fake child whose exit we drive. jest.config has resetMocks, so the
 // implementation is re-installed per test.
@@ -45,6 +46,16 @@ describe('runner — nmcli is never handed to a shell', () => {
     await run(['dev'], { sudo: true });
     expect(spawn.mock.calls[0][0]).toBe('sudo');
     expect(spawn.mock.calls[0][1][0]).toBe('nmcli');
+  });
+
+  it('without sudo, puts the key where the placeholder stands', async () => {
+    install({ stdout: 'ok' });
+    await run(['dev', 'wifi', 'connect', 'Home', 'password', SECRET], {
+      sudo: false,
+      secret: 'hunter22',
+    });
+    expect(spawn.mock.calls[0][0]).toBe('nmcli');
+    expect(spawn.mock.calls[0][1]).toEqual(['dev', 'wifi', 'connect', 'Home', 'password', 'hunter22']);
   });
 
   it('rejects with the output on a non-zero exit', async () => {
@@ -114,6 +125,55 @@ describe('runner — nmcli is never handed to a shell', () => {
     } finally {
       process.env.NODE_ENV = previous;
     }
+  });
+});
+
+// sudo logs its command line, so under sudo the key goes in on stdin.
+describe('the Wi-Fi key stays off sudo\'s command line', () => {
+  let stdinWrites;
+  beforeEach(() => {
+    stdinWrites = [];
+    spawn.mockImplementation((...args) => {
+      child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.stdin = { on: jest.fn(), end: jest.fn((data) => stdinWrites.push(data)) };
+      child.kill = jest.fn();
+      const isJoin = args[1].includes('connect');
+      setTimeout(() => {
+        if (isJoin) child.stderr.emit('data', Buffer.from("Error: No network with SSID 'x' found."));
+        child.emit('close', isJoin ? 10 : 0, null);
+      }, 0);
+      return child;
+    });
+  });
+
+  it('runs nmcli through nmcli_secret and writes the key to its stdin', async () => {
+    await run(['dev', 'wifi', 'connect', 'Home', 'password', SECRET], {
+      sudo: true,
+      secret: 'hunter22',
+    }).catch(() => {});
+    const [cmd, argv, opts] = spawn.mock.calls[0];
+    expect(cmd).toBe('sudo');
+    expect(argv.slice(0, 3)).toEqual(['bash', expect.stringMatching(/nmcli_secret$/), SECRET]);
+    expect(fs.existsSync(argv[1])).toBe(true);
+    expect(argv).not.toContain('hunter22');
+    expect(opts.stdio[0]).toBe('pipe');
+    expect(stdinWrites).toEqual(['hunter22']);
+  });
+
+  it('holds for a join in production', async () => {
+    const previous = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      await expect(
+        require('../src/services/wifi')().connect('wlan0', 'Home', 'hunter22')
+      ).rejects.toMatchObject({ reason: 'ssid-not-found' });
+    } finally {
+      process.env.NODE_ENV = previous;
+    }
+    expect(spawn.mock.calls.some(([, argv]) => argv.includes('hunter22'))).toBe(false);
+    expect(stdinWrites).toEqual(['hunter22']);
   });
 });
 

@@ -270,16 +270,9 @@ class ServiceMonitor {
         const { stdout, stderr } = await execAsync(`systemctl is-active ${serviceName}`);
         status = stdout.trim();
       } catch (error) {
-        // systemctl is-active returns different exit codes for different states
-        // Exit code 0: active, Exit code 3: inactive, Exit code 4: failed
-        if (error.code === 3) {
-          status = 'inactive';
-        } else if (error.code === 4) {
-          status = 'failed';
-        } else {
-          // For other exit codes, try to get status from stdout if available
-          status = error.stdout ? error.stdout.trim() : 'unknown';
-        }
+        // `is-active` exits 3 for every state but active (inactive, activating,
+        // deactivating, failed) and prints which one.
+        status = String(error.stdout || '').trim() || (error.code === 3 ? 'inactive' : 'unknown');
       }
 
       // Get current requested status from database (needed for both status mapping and auto-start)
@@ -398,7 +391,9 @@ class ServiceMonitor {
             `🔄 Auto-restarting failed service ${serviceName} (${dbServiceName})`
           );
           try {
-            await execAsync(`sudo systemctl restart ${serviceName}`);
+            // --no-block: a blocking restart would hold this check through the
+            // whole start, and its late write would land over newer readings.
+            await execAsync(`sudo systemctl restart --no-block ${serviceName}`);
             console.log(`✅ Successfully restarted service ${serviceName}`);
             // Override status to pending as it's restarting
             mappedStatus = 'pending';
@@ -467,9 +462,14 @@ class ServiceMonitor {
       }
       // Special handling for services with application check (miner, node)
       else if (applicationOnline) {
+        // Still stopping, whatever the application says: a node flushing to
+        // disk stops answering RPC well before the unit is down.
+        if (status === 'deactivating') {
+          finalStatus = 'pending';
+        }
         // If systemd says active but RPC connection failed, it's a config error
         // (e.g., wrong port for testnet, wrong credentials, etc.)
-        if ((status === 'active' || status === 'activating') && 
+        else if ((status === 'active' || status === 'activating') && 
             applicationOnline === 'rpc_error') {
           finalStatus = 'error';
         }

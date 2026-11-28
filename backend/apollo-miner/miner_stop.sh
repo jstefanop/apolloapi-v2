@@ -66,7 +66,7 @@ stop_apollo3_miner()
 
 # The Apollo 3 miner handles SIGTERM/SIGINT, but screen quit sends SIGHUP.
 # Let it finish its hardware shutdown before closing any screen sessions.
-if [[ "${BOARD_NAME:-}" == "Apollo 3" ]]; then
+if [[ "${BOARD_NAME:-}" == "Apollo 3" || "${BOARD_NAME:-}" == "Apollo 3 Standard" ]]; then
     stop_apollo3_miner || true
 fi
 
@@ -78,7 +78,7 @@ do
 done
 
 case "${BOARD_NAME:-}" in
-    "Apollo 3"|"Solo Node")
+    "Apollo 3"|"Apollo 3 Standard"|"Solo Node")
         ;;
     *)
         # Reset the internal hashboard.

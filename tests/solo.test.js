@@ -361,6 +361,9 @@ describe('Solo API', () => {
       ['restart', 'ActiveState=activating\nSubState=auto-restart\n'],
       ['start', 'ActiveState=activating\nSubState=auto-restart\n'],
       ['restart', 'ActiveState=deactivating\nSubState=stop-sigterm\n'],
+      // Queued behind a node start: still `inactive`, but the job is there.
+      ['start', 'ActiveState=inactive\nSubState=dead\nJob=1234\n'],
+      ['restart', 'ActiveState=inactive\nSubState=dead\nJob=1234\n'],
     ])(
       '%s() leaves the row pending and does not throw when systemd is still working (%s)',
       async (action, show) => {
@@ -377,7 +380,7 @@ describe('Solo API', () => {
       '%s() reports a localisable refusal and goes offline when the unit is down at timeout',
       async (action) => {
         process.env.NODE_ENV = 'production';
-        timeoutWith('ActiveState=inactive\nSubState=dead\n');
+        timeoutWith('ActiveState=inactive\nSubState=dead\nJob=\n');
         const spy = jest.spyOn(SoloService, '_waitForActive').mockResolvedValue(false);
         await expect(SoloService[action]()).rejects.toMatchObject({
           message: `Could not ${action} the solo pool`,

@@ -64,6 +64,12 @@ case "${BOARD_NAME:-}" in
         sleep 35
         load_settings
         ;;
+    "Apollo 3 Standard")
+        # Without -mcu 4 the miner drives the Rock (MCU 3) UART and GPIO lines,
+        # which are other pins on this controller.
+        screen -dmS miner ./futurebit-miner-v3 -mcu 4 $settings3
+        sleep 35
+        ;;
     "Solo Node")
         # Solo Node only needs to wait for external USB miners.
         sleep 35

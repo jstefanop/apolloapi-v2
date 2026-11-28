@@ -1,5 +1,5 @@
 const fs = require('fs').promises;
-const { run, NmcliError } = require('./runner');
+const { run, NmcliError, SECRET } = require('./runner');
 const {
   SCAN_FIELDS,
   parseScan,
@@ -406,7 +406,7 @@ const wifiService = ({
   // this itself; a profile built by hand does not, and hardcoding wpa-psk made a
   // WPA3-only or WEP network refuse a passphrase that was right — with no way
   // out but Forget. The scan is read from the cache (no rescan) because the radio
-  // is about to be asked to join.
+  // is about to be asked to join. The key itself goes to `run` as `secret`.
   const securityArgs = async (device, ssid, passphrase) => {
     if (!passphrase) return [];
     const seen = await scan(device, { rescan: false })
@@ -414,17 +414,17 @@ const wifiService = ({
       .catch(() => null);
     // Unknown (hidden network, empty cache) keeps the WPA2 default: it is what
     // nearly every network is, and getting it wrong only costs one attempt.
-    if (!seen) return ['wifi-sec.key-mgmt', 'wpa-psk', 'wifi-sec.psk', passphrase];
+    if (!seen) return ['wifi-sec.key-mgmt', 'wpa-psk', 'wifi-sec.psk', SECRET];
     if (seen.open) return [];
     const security = (seen.security || []).map((s) => s.toUpperCase());
     // Transition mode advertises WPA2 alongside WPA3, and wpa-psk is what joins
     // it — only a WPA3-ONLY network needs SAE.
     const wpa3 = security.some((s) => s.includes('WPA3') || s === 'SAE');
     const legacyWpa = security.some((s) => /^WPA[12]?$/.test(s));
-    if (wpa3 && !legacyWpa) return ['wifi-sec.key-mgmt', 'sae', 'wifi-sec.psk', passphrase];
+    if (wpa3 && !legacyWpa) return ['wifi-sec.key-mgmt', 'sae', 'wifi-sec.psk', SECRET];
     if (security.some((s) => s.includes('WEP')))
-      return ['wifi-sec.key-mgmt', 'none', 'wifi-sec.wep-key0', passphrase];
-    return ['wifi-sec.key-mgmt', 'wpa-psk', 'wifi-sec.psk', passphrase];
+      return ['wifi-sec.key-mgmt', 'none', 'wifi-sec.wep-key0', SECRET];
+    return ['wifi-sec.key-mgmt', 'wpa-psk', 'wifi-sec.psk', SECRET];
   };
 
   // Build a profile explicitly. `dev wifi connect` cannot express a band, so any
@@ -449,7 +449,7 @@ const wifiService = ({
     args.push(...(await securityArgs(device, ssid, passphrase)));
     if (hidden) args.push('802-11-wireless.hidden', 'yes');
     if (band) args.push('802-11-wireless.band', band);
-    await run(args, { timeoutMs: 15000 });
+    await run(args, { timeoutMs: 15000, secret: passphrase });
     const created = (await savedNetworks({ includeProbes: true }).catch(() => [])).find(
       (n) => n.name === name
     );
@@ -682,9 +682,9 @@ const wifiService = ({
         // it joins. It refuses when one already exists for the name, which is why
         // the branches above exist.
         const args = ['dev', 'wifi', 'connect', ssid, 'ifname', device];
-        if (passphrase) args.push('password', passphrase);
+        if (passphrase) args.push('password', SECRET);
         if (hidden) args.push('hidden', 'yes');
-        await run(args, { timeoutMs: CONNECT_TIMEOUT_MS });
+        await run(args, { timeoutMs: CONNECT_TIMEOUT_MS, secret: passphrase });
       }
     } catch (err) {
       const reason = err.timedOut ? 'timeout' : classifyError(err.code, err.output);

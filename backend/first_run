@@ -35,9 +35,12 @@ fi
 
 
 #configure swap
-fallocate -l 3G /media/nvme/swapfile
-chmod 600 /media/nvme/swapfile
-mkswap /media/nvme/swapfile
+# Without a mounted drive /media/nvme is a directory on the SD card.
+if mountpoint -q /media/nvme; then
+	fallocate -l 3G /media/nvme/swapfile
+	chmod 600 /media/nvme/swapfile
+	mkswap /media/nvme/swapfile
+fi
 
 # Hand the mount over to rc.local for every later boot. It has to be guarded:
 # rc.local is `#!/bin/sh -e`, and a device with no drive is a supported state
