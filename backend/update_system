@@ -6,6 +6,19 @@ NC='\033[0m'
 TMPFILE='/tmp/update_progress'
 APOLLO_DIR=/opt/apolloapi
 
+# The API keeps writing to the database while this runs, and without a timeout
+# the CLI gives up the moment it meets one of those writes.
+db() {
+    sqlite3 -cmd ".timeout 15000" "$APOLLO_DIR/futurebit.sqlite" "$1"
+}
+
+# install puts a new file in place where cp writes into the old one, which fails
+# with "Text file busy" while the miner or ckpool is still running it. The
+# running copy carries on until the reboot at the end.
+install_binary() {
+    install -o futurebit -m 755 "$1" "$2"
+}
+
 ### SYSTEM commands ###
 
 
@@ -49,10 +62,10 @@ echo -e "${YELLOW} ---> Updating System binaries${NC}"
 
 arch=$(uname -m)
 
-cp $APOLLO_DIR/backend/apollo-miner/bin/$arch/apollo-miner $APOLLO_DIR/backend/apollo-miner/futurebit-miner
-cp $APOLLO_DIR/backend/apollo-miner/bin/$arch/apollo-miner-v2 $APOLLO_DIR/backend/apollo-miner/futurebit-miner-v2
-cp $APOLLO_DIR/backend/apollo-miner/bin/$arch/apollo-miner-v3 $APOLLO_DIR/backend/apollo-miner/futurebit-miner-v3
-cp $APOLLO_DIR/backend/apollo-miner/bin/$arch/apollo-helper $APOLLO_DIR/backend/apollo-miner/
+install_binary $APOLLO_DIR/backend/apollo-miner/bin/$arch/apollo-miner $APOLLO_DIR/backend/apollo-miner/futurebit-miner
+install_binary $APOLLO_DIR/backend/apollo-miner/bin/$arch/apollo-miner-v2 $APOLLO_DIR/backend/apollo-miner/futurebit-miner-v2
+install_binary $APOLLO_DIR/backend/apollo-miner/bin/$arch/apollo-miner-v3 $APOLLO_DIR/backend/apollo-miner/futurebit-miner-v3
+install_binary $APOLLO_DIR/backend/apollo-miner/bin/$arch/apollo-helper $APOLLO_DIR/backend/apollo-miner/apollo-helper
 
 ### Bitcoind ###
 #########################
@@ -70,7 +83,7 @@ touch $APOLLO_DIR/backend/node/api.conf
 touch $APOLLO_DIR/backend/node/user.conf
 
 # Get node_software from database
-NODE_SOFTWARE=$(sqlite3 "$APOLLO_DIR/futurebit.sqlite" "SELECT node_software FROM settings ORDER BY created_at DESC, id DESC LIMIT 1")
+NODE_SOFTWARE=$(db "SELECT node_software FROM settings ORDER BY created_at DESC, id DESC LIMIT 1")
 if [ -z "$NODE_SOFTWARE" ]; then
   NODE_SOFTWARE="core-28.1"
 fi
@@ -82,7 +95,7 @@ if [[ "$NODE_SOFTWARE" != "core-25.1" && "$NODE_SOFTWARE" != "core-28.1" && "$NO
 fi
 
 # Copy the correct bitcoind binary based on node_software
-cp $APOLLO_DIR/backend/node/bin/$NODE_SOFTWARE/$arch/bitcoind $APOLLO_DIR/backend/node/bitcoind
+install_binary $APOLLO_DIR/backend/node/bin/$NODE_SOFTWARE/$arch/bitcoind $APOLLO_DIR/backend/node/bitcoind
 echo -e "${YELLOW} ---> Updated to $NODE_SOFTWARE bitcoind binary${NC}"
 
 cp $APOLLO_DIR/backend/default-configs/bitcoin.conf $APOLLO_DIR/backend/node/
@@ -91,11 +104,11 @@ cp $APOLLO_DIR/backend/default-configs/bitcoin.conf $APOLLO_DIR/backend/node/
 
 ### ckpool ###
 #########################
-cp $APOLLO_DIR/backend/ckpool/bin/$arch/ckpool $APOLLO_DIR/backend/ckpool/
+install_binary $APOLLO_DIR/backend/ckpool/bin/$arch/ckpool $APOLLO_DIR/backend/ckpool/ckpool
 cp $APOLLO_DIR/backend/default-configs/ckpool.conf $APOLLO_DIR/backend/ckpool/
 
 ### Write back the Bitcoin RPC password on conf file
-PASS=$(sqlite3 "$APOLLO_DIR/futurebit.sqlite" "SELECT node_rpc_password FROM settings ORDER BY id DESC LIMIT 1;")
+PASS=$(db "SELECT node_rpc_password FROM settings ORDER BY id DESC LIMIT 1;")
 
 if [ -z "$PASS" ]
 then
@@ -105,13 +118,13 @@ else
 fi
 
 ### Set Bitcoin max connections to 64 by default if set to 32
-MAXCONNECTIONS=`sqlite3 $APOLLO_DIR/futurebit.sqlite "SELECT node_max_connections FROM settings ORDER BY id DESC LIMIT 1;"`
+MAXCONNECTIONS=$(db "SELECT node_max_connections FROM settings ORDER BY id DESC LIMIT 1;")
 
 # Function to set Bitcoin max connections to 64
 set_max_connections() {
     echo "Bitcoin max connections set to 64"
     sed -i 's/maxconnections=32/maxconnections=64/' "$APOLLO_DIR/backend/node/api.conf"
-    sqlite3 "$APOLLO_DIR/futurebit.sqlite" "UPDATE settings SET node_max_connections = 64 WHERE ID = (SELECT MAX(ID) FROM settings);"
+    db "UPDATE settings SET node_max_connections = 64 WHERE ID = (SELECT MAX(ID) FROM settings);"
 }
 
 # Check if MAXCONNECTIONS is empty or set to 32, and apply changes if needed
