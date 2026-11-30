@@ -11,6 +11,7 @@ const suites = [
   'node_storage.test.sh',
   'node_datadir.test.sh',
   'ckpool_scripts.test.sh',
+  'miner_scripts.test.sh',
   'nmcli_secret.test.sh',
 ];
 
