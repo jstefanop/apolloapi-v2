@@ -10,13 +10,21 @@ fi
 # The next stop owes a full shutdown (see miner_stop.sh --if-owed).
 rm -f /run/apollo-miner.stopped
 
-settings=""
 settings3=""
-[[ -r miner_config  ]] && settings=$(<miner_config)
 [[ -r miner_config3 ]] && settings3=$(<miner_config3)
+
+# The legacy binaries start only after the 35 s wait below, and a settings save
+# (new pool, new payout address) can rewrite miner_config during it. Read it
+# right before the legacy boards start, never at the top.
+load_settings()
+{
+    settings=""
+    [[ -r miner_config ]] && settings=$(<miner_config)
+}
 
 start_hashboards()
 {
+    load_settings
     while [[ -n "${1:-}" ]]; do
         local port="$1"
         local boardType
@@ -71,6 +79,7 @@ case "${BOARD_NAME:-}" in
         sleep 35
 
         # Start the internal hashboard.
+        load_settings
         boardType=$(./apollo-helper -s /dev/ttyS1)
 
         if [[ "$boardType" == *"Apollo-BTC"* || "$boardType" == *"RD6"* ]]; then
