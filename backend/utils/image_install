@@ -87,6 +87,9 @@ if [ -n "$BOARD_NAME_BEFORE" ] && [ -r /etc/armbian-release ]; then
     fi
 fi
 
+# Read in a subshell: armbian-release also sets BRANCH.
+APOLLO_BOARD=$(. /etc/armbian-release 2>/dev/null; echo "${BOARD_NAME:-}")
+
 # A total failure here means apt could not read its lists at all, which makes
 # every later step build on a system missing sqlite3, tor and build-essential.
 # Better to stop than to finish and report success.
@@ -263,7 +266,14 @@ echo -e "${GREEN} ---> Project built using yarn${NC}"
 
 ### DOCS ###
 #########################
-cp $APOLLO_DIR/docs/FutureBit-Apollo-II-Guide.pdf /home/futurebit/Desktop
+case "$APOLLO_BOARD" in
+    "Apollo 3"|"Apollo 3 Standard")
+        cp $APOLLO_DIR/docs/FutureBit-Apollo-III-Guide.pdf /home/futurebit/Desktop
+        ;;
+    *)
+        cp $APOLLO_DIR/docs/FutureBit-Apollo-II-Guide.pdf /home/futurebit/Desktop
+        ;;
+esac
 
 ### FIREWALL ###
 #########################
@@ -363,8 +373,7 @@ systemctl disable tor.service
 systemctl enable apollo-api.service
 systemctl enable apollo-ui-v2.service
 # The Standard has no node drive, and swap must not go on the SD card.
-# Read in a subshell: armbian-release also sets BRANCH.
-if [ "$(. /etc/armbian-release 2>/dev/null; echo "${BOARD_NAME:-}")" = "Apollo 3 Standard" ]; then
+if [ "$APOLLO_BOARD" = "Apollo 3 Standard" ]; then
     systemctl disable swap.service
 else
     systemctl enable swap.service
