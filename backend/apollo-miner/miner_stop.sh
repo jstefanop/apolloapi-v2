@@ -1,5 +1,13 @@
 #!/bin/bash
 
+STOPPED_MARKER="/run/apollo-miner.stopped"
+
+# The unit also runs this as ExecStopPost with --if-owed, for a stop that skipped
+# ExecStop. The marker means a full shutdown already ran since the last start.
+if [[ "${1:-}" == "--if-owed" && -e "$STOPPED_MARKER" ]]; then
+    exit 0
+fi
+
 cd /opt/apolloapi/backend/apollo-miner || exit 1
 
 ARMBIAN_RELEASE="/etc/armbian-release"
@@ -52,7 +60,7 @@ stop_apollo3_miner()
 
 # The Apollo 3 miner handles SIGTERM/SIGINT, but screen quit sends SIGHUP.
 # Let it finish its hardware shutdown before closing any screen sessions.
-if [[ "${BOARD_NAME:-}" == "Apollo 3" ]]; then
+if [[ "${BOARD_NAME:-}" == "Apollo 3" || "${BOARD_NAME:-}" == "Apollo 3 Standard" ]]; then
     stop_apollo3_miner || true
 fi
 
@@ -64,7 +72,7 @@ do
 done
 
 case "${BOARD_NAME:-}" in
-    "Apollo 3"|"Solo Node")
+    "Apollo 3"|"Apollo 3 Standard"|"Solo Node")
         ;;
     *)
         # Reset the internal hashboard.
@@ -76,5 +84,8 @@ esac
 
 # Find and reset external hashboards.
 reset_external_hashboards
+
+# Written last, so a stop that died part way is run again.
+touch "$STOPPED_MARKER"
 
 echo "Stopped"

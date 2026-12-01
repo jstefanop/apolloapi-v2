@@ -243,6 +243,9 @@ describe('Solo API', () => {
         pool: null,
         users: [],
         blockFound: false,
+        // Carried on every payload, stopped ckpool or not: it is the device's
+        // record, not the current run's.
+        bestShareEver: { value: expect.any(Number), at: null },
         timestamp: expect.any(String),
         error: null,
       });
@@ -267,6 +270,7 @@ describe('Solo API', () => {
         expect(result).toEqual({
           status,
           ...ckpoolData,
+          bestShareEver: { value: expect.any(Number), at: null },
           timestamp: expect.any(String),
           error: null,
         });
@@ -331,14 +335,61 @@ describe('Solo API', () => {
         }
       });
 
-      await expect(SoloService.restart()).rejects.toThrow(
-        'Solo pool restart timed out: service did not become active'
-      );
+      await expect(SoloService.restart()).rejects.toMatchObject({
+        message: 'Could not restart the solo pool',
+        extensions: { code: 'SERVICE_COMMAND_FAILED', service: 'solo', action: 'restart' },
+      });
 
       const row = await knex('service_status').where({ service_name: 'solo' }).first();
       expect(row).toBeDefined();
       expect(row.status).toBe('offline');
     });
+
+    // The unit failed and systemd is in the 30 s auto-restart delay: ckpool is
+    // about to come up, so the call must neither fail nor mark the pool offline.
+    const timeoutWith = (show) => {
+      exec.mockImplementation((command, callback) => {
+        if (command.includes('show')) callback(null, show, '');
+        else if (command.includes('is-active')) callback(null, 'activating', '');
+        else callback(null, '', '');
+      });
+    };
+    const rowStatus = async () =>
+      (await knex('service_status').where({ service_name: 'solo' }).first()).status;
+
+    it.each([
+      ['restart', 'ActiveState=activating\nSubState=auto-restart\n'],
+      ['start', 'ActiveState=activating\nSubState=auto-restart\n'],
+      ['restart', 'ActiveState=deactivating\nSubState=stop-sigterm\n'],
+      // Queued behind a node start: still `inactive`, but the job is there.
+      ['start', 'ActiveState=inactive\nSubState=dead\nJob=1234\n'],
+      ['restart', 'ActiveState=inactive\nSubState=dead\nJob=1234\n'],
+    ])(
+      '%s() leaves the row pending and does not throw when systemd is still working (%s)',
+      async (action, show) => {
+        process.env.NODE_ENV = 'production';
+        timeoutWith(show);
+        const spy = jest.spyOn(SoloService, '_waitForActive').mockResolvedValue(false);
+        await expect(SoloService[action]()).resolves.toBeUndefined();
+        spy.mockRestore();
+        expect(await rowStatus()).toBe('pending');
+      }
+    );
+
+    it.each(['restart', 'start'])(
+      '%s() reports a localisable refusal and goes offline when the unit is down at timeout',
+      async (action) => {
+        process.env.NODE_ENV = 'production';
+        timeoutWith('ActiveState=inactive\nSubState=dead\nJob=\n');
+        const spy = jest.spyOn(SoloService, '_waitForActive').mockResolvedValue(false);
+        await expect(SoloService[action]()).rejects.toMatchObject({
+          message: `Could not ${action} the solo pool`,
+          extensions: { code: 'SERVICE_COMMAND_FAILED', service: 'solo', action },
+        });
+        spy.mockRestore();
+        expect(await rowStatus()).toBe('offline');
+      }
+    );
 
     it('start() should set online only after service becomes active', async () => {
       process.env.NODE_ENV = 'production';

@@ -4,10 +4,14 @@ const { exec, spawn } = require('child_process');
 const generator = require('generate-password');
 const config = require('config');
 const { knex } = require('./db');
+const { assertPasswordSafe } = require('./passwordPolicy');
 const fsPromises = require('fs').promises;
 const path = require('path');
 const os = require('os');
 const util = require('util');
+
+const CHPASSWD_TIMEOUT_MS = 30000;
+const CHPASSWD_KILL_GRACE_MS = 5000;
 
 // Convert exec to use promises
 const execPromise = util.promisify(exec);
@@ -32,14 +36,19 @@ const configCkpoolFilePath = path.resolve(
   '../backend/ckpool/ckpool.conf'
 );
 
-// Helper function to execute commands with sudo only in production
+// Helper function to execute commands with sudo only in production.
+//
+// Logs the program, never the command line: arguments are where secrets end up
+// (this once printed the node RPC password into the journal), and the error
+// message exec produces repeats the whole command too.
 const execWithSudo = async (command) => {
+  const program = String(command).trim().split(/\s+/)[0];
   try {
     const cmdToRun = isProduction()
       ? `sudo ${command}`
       : command;
 
-    console.log(`Executing command: ${cmdToRun}`);
+    console.log(`Executing command: ${program}`);
     const { stdout, stderr } = await execPromise(cmdToRun);
 
     if (stderr) {
@@ -49,10 +58,115 @@ const execWithSudo = async (command) => {
     return stdout.trim();
   } catch (error) {
     if (!isProduction()) {
-      console.log(`Command would fail in production: ${error.message}`);
+      console.log(`Command would fail in production: ${program}`);
       return "dev-mode-success";
     }
     throw error;
+  }
+};
+
+// Config files that carry a secret are edited through fs, not through a shell
+// `sed` with the secret in its argument list: argv is readable by every user in
+// `ps`. A file the service user cannot touch (root-owned) falls back to
+// `sudo cat` / `sudo tee`, where the content travels on stdin / stdout instead.
+const PERMISSION_ERRORS = ['EACCES', 'EPERM'];
+
+// null only for a file that is not there. Any other failure — unreadable,
+// I/O error — propagates: reading it as "missing" would have the caller write a
+// fresh minimal file over a configuration it simply could not read.
+const readConfFile = async (file) => {
+  try {
+    await fsPromises.access(file);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  try {
+    return await fsPromises.readFile(file, 'utf8');
+  } catch (error) {
+    if (!isProduction() || !PERMISSION_ERRORS.includes(error.code)) throw error;
+    return execWithSudo(`cat ${file}`);
+  }
+};
+
+const sudoTee = (file, content) =>
+  new Promise((resolve, reject) => {
+    const child = spawn('sudo', ['tee', file], { stdio: ['pipe', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', reject);
+    // An EPIPE here (tee died before reading) would otherwise be an unhandled
+    // 'error' event on the stream and take the process down.
+    child.stdin.on('error', reject);
+    child.on('close', (code) =>
+      code === 0 ? resolve() : reject(new Error(stderr.trim() || `tee exited with code ${code}`))
+    );
+    child.stdin.write(content);
+    child.stdin.end();
+  });
+
+// A crash between writing the temp file and renaming it leaves it behind, with
+// the secret inside. Cleared before each write of that file.
+const clearOrphanTemps = async (file) => {
+  const dir = path.dirname(file);
+  const prefix = `${path.basename(file)}.`;
+  let names = [];
+  try {
+    names = (await fsPromises.readdir(dir)) || [];
+  } catch (_) {
+    return;
+  }
+  for (const name of names) {
+    const match = name.startsWith(prefix) && /^\.(\d+)\.\d+\.tmp$/.exec(name.slice(prefix.length - 1));
+    // Another live write of this process is not an orphan.
+    if (!match || Number(match[1]) === process.pid) continue;
+    try {
+      await fsPromises.unlink(path.join(dir, name));
+    } catch (_) {
+      // Gone already, or not ours to remove.
+    }
+  }
+};
+
+// Replace a conf file whole or not at all: write the new content beside it, then
+// rename over it. A write cut short (disk full, killed process) leaves the old
+// file intact instead of a truncated one that bitcoind or ckpool then reads.
+//
+// `mode` is applied on EVERY write, so a file that was once world-readable is
+// tightened the next time it changes. The credentials in these files are read by
+// the user the API, bitcoind and ckpool all run as. `keepMode` is for a file
+// without credentials that someone may have set up differently (user.conf).
+const writeConfFile = async (file, content, { mode = 0o600, keepMode = false } = {}) => {
+  let fileMode = mode;
+  if (keepMode) {
+    try {
+      const st = await fsPromises.stat(file);
+      if (typeof st?.mode === 'number') fileMode = st.mode & 0o777;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+
+  await clearOrphanTemps(file);
+
+  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    // 'wx': never write through something already sitting at that name.
+    await fsPromises.writeFile(temp, content, { mode: fileMode, flag: 'wx' });
+    await fsPromises.rename(temp, file);
+  } catch (error) {
+    try {
+      await fsPromises.unlink(temp);
+    } catch (_) {
+      // Nothing to clean up, or nothing that can be.
+    }
+    // No room to create files in that directory (it belongs to root): the
+    // fallback writes the file in place, which is the one thing sudo can do here
+    // without changing who owns it (and without changing its mode).
+    if (!isProduction() || !PERMISSION_ERRORS.includes(error.code)) throw error;
+    await sudoTee(file, content);
   }
 };
 
@@ -82,25 +196,67 @@ module.exports.auth = {
 
   // Change the system user password (stdin only — never interpolate password into a shell string)
   async changeSystemPassword(password) {
+    // Defence in depth: the auth service already refuses these, but this is the
+    // function that writes to chpasswd, so it must not trust its callers.
+    assertPasswordSafe(password);
     if (!isProduction()) {
       console.log(`[DEV] Would change system password for user 'futurebit'`);
       return;
     }
     await new Promise((resolve, reject) => {
-      // chpasswd reads "user:password" lines from stdin; no shell, so quotes/newlines cannot inject commands
+      // chpasswd reads one "user:password" entry per LINE from stdin. No shell, so quotes cannot inject
+      // commands, but a line break WOULD inject a second entry (e.g. "root:..."): assertPasswordSafe above
+      // refuses \n, \r and NUL before we get here.
       const child = spawn('sudo', ['chpasswd'], {
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       let stderr = '';
+      let settled = false;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn(value);
+      };
+      // A chpasswd that never exits would hold the auth lock — and with it every
+      // later setup and password change — for ever. `child` is sudo, which runs as
+      // root: a signal sent from here (we are `futurebit`) would be refused, so the
+      // signal goes through `sudo kill` (sudoers lets the service user do that).
+      // SIGTERM first, SIGKILL if that is not enough. Whether the password changed
+      // is not known at that point, and the message says so.
+      const signal = (name) => {
+        if (!child.pid) return;
+        const killer = spawn('sudo', ['kill', `-${name}`, String(child.pid)], { stdio: 'ignore' });
+        // No sudo, no such process: nothing more can be done about it, and an
+        // unhandled 'error' event would take the whole API down.
+        killer.on('error', (error) => console.error(`Could not send ${name} to chpasswd: ${error.message}`));
+      };
+      let killTimer = null;
+      const timer = setTimeout(() => {
+        signal('TERM');
+        killTimer = setTimeout(() => signal('KILL'), CHPASSWD_KILL_GRACE_MS);
+        finish(
+          reject,
+          new Error(
+            `chpasswd did not finish within ${CHPASSWD_TIMEOUT_MS / 1000}s: the system password may or may not have changed. Repeat the change.`
+          )
+        );
+      }, CHPASSWD_TIMEOUT_MS);
+      child.on('exit', () => clearTimeout(killTimer));
       child.stderr.on('data', (chunk) => {
         stderr += chunk;
       });
-      child.on('error', reject);
+      child.on('error', (error) => finish(reject, error));
+      // EPIPE when chpasswd dies before reading its input.
+      child.stdin.on('error', (error) => finish(reject, error));
       child.on('close', (code) => {
         if (code !== 0) {
-          reject(new Error(stderr.trim() || `chpasswd exited with code ${code}`));
+          // What chpasswd said is for the log, not for the screen (it can quote the
+          // command, the account, PAM's reasons).
+          console.error(`chpasswd failed (exit ${code}): ${stderr.trim()}`);
+          finish(reject, new Error('Could not change the system password'));
         } else {
-          resolve();
+          finish(resolve);
         }
       });
       child.stdin.write(`futurebit:${password}\n`);
@@ -119,6 +275,51 @@ module.exports.auth = {
         numbers: true,
       });
 
+      // The conf files first, the database second. bitcoind and ckpool read the
+      // password from the files and the API reads it from the database, so they
+      // must agree; whichever write fails, it should be the one that leaves the
+      // old password everywhere. A file that cannot be written (or read) stops
+      // here with the database untouched.
+      try {
+        // Create directories if needed
+        const bitcoinDir = path.dirname(configBitcoinApiConfPath);
+        const ckpoolDir = path.dirname(configCkpoolFilePath);
+
+        await fsPromises.mkdir(bitcoinDir, { recursive: true });
+        await fsPromises.mkdir(ckpoolDir, { recursive: true });
+
+        // The replacers are functions, so a `$` in a password is never read as a
+        // back-reference.
+        // api.conf: replace the existing line, or create the file. A file that is
+        // there but cannot be read stops here (see readConfFile).
+        const apiConf = await readConfFile(configBitcoinApiConfPath);
+        if (apiConf !== null) {
+          await writeConfFile(
+            configBitcoinApiConfPath,
+            apiConf.replace(/rpcpassword.*/g, () => `rpcpassword=${password}`)
+          );
+        } else {
+          await writeConfFile(configBitcoinApiConfPath, `rpcpassword=${password}\n`);
+          console.log('Created api.conf with new password');
+        }
+
+        // ckpool.conf: same.
+        const ckpoolConf = await readConfFile(configCkpoolFilePath);
+        if (ckpoolConf !== null) {
+          await writeConfFile(
+            configCkpoolFilePath,
+            ckpoolConf.replace(/"pass":.*/g, () => `"pass": "${password}",`)
+          );
+        } else {
+          const ckpoolConfig = `{\n  "btcd": [\n    {\n      "url": "127.0.0.1:8332",\n      "auth": "futurebit",\n      "pass": "${password}",\n      "notify": true\n    }\n  ]\n}`;
+          await writeConfFile(configCkpoolFilePath, ckpoolConfig);
+          console.log('Created ckpool.conf');
+        }
+      } catch (err) {
+        console.log('Error updating configuration files, password left unchanged:', err.message);
+        return;
+      }
+
       // Update the password only on the latest settings row (append-only table;
       // updating without WHERE would overwrite every historical row).
       const latestSettings = await knex('settings')
@@ -136,50 +337,19 @@ module.exports.auth = {
       }
 
       try {
-        // Create directories if needed
-        const bitcoinDir = path.dirname(configBitcoinApiConfPath);
-        const ckpoolDir = path.dirname(configCkpoolFilePath);
-
-        await fsPromises.mkdir(bitcoinDir, { recursive: true });
-        await fsPromises.mkdir(ckpoolDir, { recursive: true });
-
-        // Update api.conf with new password (sed will replace existing or we'll rebuild it)
-        try {
-          await fsPromises.access(configBitcoinApiConfPath);
-          // File exists, update the password line
-          await execWithSudo(
-            `sed -i 's/rpcpassword.*/rpcpassword=${password}/g' ${configBitcoinApiConfPath}`
-          );
-        } catch (accessErr) {
-          // api.conf doesn't exist, create it with just the password
-          await fsPromises.writeFile(configBitcoinApiConfPath, `rpcpassword=${password}\n`);
-          console.log('Created api.conf with new password');
-        }
-
-        // Update ckpool configuration file
-        try {
-          await fsPromises.access(configCkpoolFilePath);
-          await execWithSudo(
-            `sed -i 's#"pass":.*#"pass": "${password}",#g' ${configCkpoolFilePath}`
-          );
-        } catch (ckpoolErr) {
-          // ckpool.conf doesn't exist, create basic one
-          const ckpoolConfig = `{\n  "btcd": [\n    {\n      "url": "127.0.0.1:8332",\n      "auth": "futurebit",\n      "pass": "${password}",\n      "notify": true\n    }\n  ]\n}`;
-          await fsPromises.writeFile(configCkpoolFilePath, ckpoolConfig);
-          console.log('Created ckpool.conf');
-        }
-
         // Restart the node service
         await mockSystemctl('restart', 'node');
 
-        // Restart ckpool if solo mining is enabled
+        // Restart ckpool if solo mining is enabled. try-restart: a ckpool the
+        // user stopped stays stopped and reads the new password from
+        // ckpool.conf (ckpool_start.sh passes -c) at its next start.
         if (settings?.nodeEnableSoloMining) {
-          await mockSystemctl('restart', 'ckpool');
+          await mockSystemctl('try-restart', 'ckpool');
         }
 
         console.log('Password updated successfully in api.conf and ckpool.conf');
       } catch (err) {
-        console.log('Error updating configuration files:', err.message);
+        console.log('Error restarting services:', err.message);
       }
     } catch (err) {
       console.log('Error in changeNodeRpcPassword:', err.message);
@@ -324,10 +494,7 @@ module.exports.auth = {
         await fsPromises.mkdir(dir, { recursive: true });
 
         // Write the configuration file
-        await fsPromises.writeFile(
-          configCkpoolFilePath,
-          JSON.stringify(ckpoolConf, null, 2)
-        );
+        await writeConfFile(configCkpoolFilePath, JSON.stringify(ckpoolConf, null, 2));
         console.log('solo configuration saved successfully');
       } catch (writeErr) {
         console.log('Error writing solo configuration:', writeErr.message);
@@ -339,7 +506,13 @@ module.exports.auth = {
 
   // Manage Bitcoin configuration (api.conf and user.conf)
   // Note: bitcoin.conf is managed by node_start.sh and includes api.conf and user.conf
-  async manageBitcoinConf(settings) {
+  //
+  // `options.soloWasEnabled` is whether solo mining was already on before this
+  // change. Only turning it on starts ckpool; if it was on, a save must not start
+  // a ckpool the user stopped (try-restart: restart only if running, and a stopped
+  // one reads the new ckpool.conf at its next start). Left undefined (boot path)
+  // it keeps the historical enable + restart.
+  async manageBitcoinConf(settings, options = {}) {
     try {
       // Ensure settings is valid
       if (!settings) {
@@ -380,7 +553,13 @@ module.exports.auth = {
           if (isProduction()) {
             await mockSystemctl('daemon-reload', '');
             await mockSystemctl('enable', 'ckpool');
-            await mockSystemctl('restart', 'ckpool');
+            if (options.soloWasEnabled === true) {
+              await mockSystemctl('try-restart', 'ckpool');
+            } else if (options.soloWasEnabled === false) {
+              await mockSystemctl('start', 'ckpool');
+            } else {
+              await mockSystemctl('restart', 'ckpool');
+            }
           } else {
             console.log('[DEV] Would setup solo mining with ckpool');
           }
@@ -494,42 +673,50 @@ module.exports.auth = {
       }
 
       // ===== CHECK AND WRITE api.conf =====
-      let currentApiConf = '';
+      // Only a file that is not there counts as empty: one that exists and cannot
+      // be read is left alone rather than overwritten with what we think it holds.
+      let currentApiConf = null;
+      let apiReadable = true;
       try {
-        currentApiConf = await fsPromises.readFile(configBitcoinApiConfPath, 'utf8');
+        currentApiConf = await readConfFile(configBitcoinApiConfPath);
+        if (currentApiConf === null) console.log('api.conf does not exist, will create a new one');
       } catch (readErr) {
-        console.log('api.conf does not exist, will create a new one');
+        apiReadable = false;
+        console.log('Could not read api.conf, leaving it as it is:', readErr.message);
       }
 
-      if (currentApiConf !== apiConf) {
+      if (apiReadable && currentApiConf !== apiConf) {
         console.log('Writing api.conf');
         try {
-          await fsPromises.writeFile(configBitcoinApiConfPath, apiConf, 'utf8');
+          await writeConfFile(configBitcoinApiConfPath, apiConf);
           console.log('api.conf saved successfully');
         } catch (writeErr) {
           console.log('Error writing api.conf:', writeErr.message);
         }
-      } else {
+      } else if (apiReadable) {
         console.log('No changes to api.conf');
       }
 
       // ===== CHECK AND WRITE user.conf =====
-      let currentUserConf = '';
+      let currentUserConf = null;
+      let userReadable = true;
       try {
-        currentUserConf = await fsPromises.readFile(configBitcoinUserConfPath, 'utf8');
+        currentUserConf = await readConfFile(configBitcoinUserConfPath);
+        if (currentUserConf === null) console.log('user.conf does not exist, will create a new one');
       } catch (readErr) {
-        console.log('user.conf does not exist, will create a new one');
+        userReadable = false;
+        console.log('Could not read user.conf, leaving it as it is:', readErr.message);
       }
 
-      if (currentUserConf !== userConf) {
+      if (userReadable && currentUserConf !== userConf) {
         console.log('Writing user.conf');
         try {
-          await fsPromises.writeFile(configBitcoinUserConfPath, userConf, 'utf8');
+          await writeConfFile(configBitcoinUserConfPath, userConf, { mode: 0o644, keepMode: true });
           console.log('user.conf saved successfully');
         } catch (writeErr) {
           console.log('Error writing user.conf:', writeErr.message);
         }
-      } else {
+      } else if (userReadable) {
         console.log('No changes to user.conf');
       }
 

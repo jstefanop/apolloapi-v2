@@ -39,6 +39,9 @@ jest.mock('fs', () => {
     },
     promises: {
       access: jest.fn().mockImplementation(() => Promise.resolve()),
+      // Epoch by default: nothing was changed after boot, so no code under test
+      // finds itself asking for a reboot it never meant to ask for.
+      lstat: jest.fn().mockResolvedValue({ mtimeMs: 0 }),
       readdir: jest.fn().mockImplementation((path) => {
         if (path.includes('apollo-miner')) {
           return Promise.resolve(['apollo-miner-v2.123456']);
@@ -80,7 +83,9 @@ jest.mock('fs', () => {
           mtimeMs: Date.now() - 5000 // Modified 5 seconds ago
         });
       }),
-      mkdir: jest.fn().mockResolvedValue(undefined)
+      mkdir: jest.fn().mockResolvedValue(undefined),
+      rename: jest.fn().mockResolvedValue(undefined),
+      unlink: jest.fn().mockResolvedValue(undefined)
     }
   };
 });
@@ -212,6 +217,19 @@ beforeAll(async () => {
     }
   });
 
+  await knex.schema.hasTable('pool_profiles').then(exists => {
+    if (!exists) {
+      return knex.schema.createTable('pool_profiles', table => {
+        table.increments('id');
+        table.timestamps(false, true);
+        table.text('name').notNullable().unique();
+        table.text('url').notNullable();
+        table.text('username');
+        table.text('password');
+      });
+    }
+  });
+
   await knex.schema.hasTable('time_series_data').then(exists => {
     if (!exists) {
       return knex.schema.createTable('time_series_data', table => {
@@ -232,6 +250,19 @@ beforeAll(async () => {
       });
     }
   });
+
+  await knex.schema.hasTable('solo_best_share').then(exists => {
+    if (!exists) {
+      return knex.schema.createTable('solo_best_share', table => {
+        table.integer('id').primary();
+        table.float('best_share').notNullable().defaultTo(0);
+        table.datetime('found_at');
+      });
+    }
+  });
+
+  const bestShareRow = await knex('solo_best_share').where({ id: 1 }).first();
+  if (!bestShareRow) await knex('solo_best_share').insert({ id: 1, best_share: 0 });
 
   // Inserisci dati di default per le impostazioni
   const settingsCount = await knex('settings').count('* as count').first();

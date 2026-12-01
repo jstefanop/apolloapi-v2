@@ -9,7 +9,15 @@ User=root
 ExecStart=/opt/apolloapi/backend/apollo-miner/miner_start.sh
 WorkingDirectory=/opt/apolloapi/backend/apollo-miner
 #Stop:
+# A stop while miner_start.sh is still running (its ~35s wait) skips ExecStop.
+# ExecStopPost always runs, so it repeats the shutdown; --if-owed makes it a
+# no-op when ExecStop already ran.
 ExecStop=/opt/apolloapi/backend/apollo-miner/miner_stop.sh
+ExecStopPost=-/opt/apolloapi/backend/apollo-miner/miner_stop.sh --if-owed
+# SIGTERM goes only to the main and start processes, and the rest of the unit is
+# killed after ExecStopPost. The default would also SIGTERM screen, which then
+# hangs up the Apollo 3 miner in the middle of its own shutdown.
+KillMode=mixed
 #Restart
 Restart=always
 RestartSec=30s

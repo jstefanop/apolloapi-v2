@@ -35,14 +35,26 @@ describe('scheduler push functions', () => {
   let services;
   let TOPICS;
   let publishSpy;
+  let knex;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     jest.resetModules();
 
     // After resetModules we re-require to get fresh instances
     pubsub   = require('../src/graphql/pubsub');
     TOPICS   = require('../src/graphql/topics');
     services = require('../src/services');
+
+    // A fresh in-memory DB: pushNodeStats reads the node's service status.
+    ({ knex } = require('../src/db'));
+    await knex.schema.createTable('service_status', (table) => {
+      table.increments('id').primary();
+      table.string('service_name').notNullable();
+      table.string('status').notNullable();
+      table.string('requested_status');
+      table.timestamp('requested_at');
+      table.timestamp('last_checked');
+    });
 
     publishSpy = jest.spyOn(pubsub, 'publish').mockImplementation(() => {});
 
@@ -208,6 +220,41 @@ describe('scheduler push functions', () => {
       expect(call).toBeDefined();
       expect(call[1].node.result).toBeNull();
       expect(call[1].node.error.message).toBe('node not synced');
+    });
+
+    it('does not poll a node the service monitor reports offline', async () => {
+      await knex('service_status').insert({ service_name: 'node', status: 'offline' });
+      services.miner.getStats.mockResolvedValue({});
+      services.miner.checkOnline.mockResolvedValue({});
+      services.mcu.getStats.mockResolvedValue({});
+      services.solo.getStats.mockResolvedValue({});
+      services.services.getStats.mockResolvedValue({});
+
+      await scheduler.pushAllStats();
+
+      expect(services.node.getStats).not.toHaveBeenCalled();
+      const call = publishSpy.mock.calls.find(([t]) => t === TOPICS.NODE);
+      expect(call[1].node.error).toBeNull();
+      expect(call[1].node.result.stats.error).toEqual({
+        code: 'ECONNREFUSED',
+        message: 'Node is not running',
+      });
+    });
+
+    it.each(['online', 'pending', 'error'])('polls a node reported %s', async (status) => {
+      await knex('service_status').insert({ service_name: 'node', status });
+      const nodeData = { blocks: 900000 };
+      services.node.getStats.mockResolvedValue(nodeData);
+      services.miner.getStats.mockResolvedValue({});
+      services.miner.checkOnline.mockResolvedValue({});
+      services.mcu.getStats.mockResolvedValue({});
+      services.solo.getStats.mockResolvedValue({});
+      services.services.getStats.mockResolvedValue({});
+
+      await scheduler.pushAllStats();
+
+      const call = publishSpy.mock.calls.find(([t]) => t === TOPICS.NODE);
+      expect(call[1]).toEqual({ node: { result: nodeData, error: null } });
     });
   });
 

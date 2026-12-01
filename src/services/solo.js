@@ -1,5 +1,10 @@
 const { exec } = require('child_process');
+
+// How long after ckpool starts a figure may still be one it restored from disk
+// rather than one it just found.
+const RESTORE_WINDOW_SECONDS = 60;
 const { GraphQLError } = require('graphql');
+const transition = require('./transition');
 const fs = require('fs').promises;
 const path = require('path');
 
@@ -11,6 +16,98 @@ class SoloService {
   constructor(knex, utils) {
     this.knex = knex;
     this.utils = utils;
+    // Read from the table once and kept here, so the common case — a share that
+    // does not beat the record — costs a comparison and no query, on a method
+    // the scheduler calls every five seconds.
+    this._bestShareEver = null;
+  }
+
+  // The best share the device has ever found. ckpool's own figures cannot
+  // answer this: the pool-level one restarts with the process, and the per-user
+  // one lives in a file we drop once it is a day old.
+  async _loadBestShareEver() {
+    if (this._bestShareEver) return this._bestShareEver;
+    if (!this.knex) return { value: 0, at: null };
+
+    try {
+      const row = await this.knex('solo_best_share').where({ id: 1 }).first();
+      this._bestShareEver = {
+        value: row?.best_share || 0,
+        at: row?.found_at || null,
+      };
+    } catch (error) {
+      // A device mid-migration still has to report its current share. Cache the
+      // empty answer as well: this runs on every five-second push, and an
+      // unreadable table would otherwise print this line for ever.
+      console.error('Error reading best share ever:', error.message);
+      this._bestShareEver = { value: 0, at: null };
+    }
+
+    return this._bestShareEver;
+  }
+
+  // Raise the record if this sample beat it. Only ever upwards: a ckpool that
+  // has just restarted reports zero, and that is not a new record of zero.
+  async _recordBestShare(ckpoolData) {
+    const best = await this._loadBestShareEver();
+    // Same guard as the read path. Without it a device with no database logs a
+    // failure every five seconds, for ever.
+    if (!this.knex) return best;
+
+    const fromPool = Number(ckpoolData?.pool?.bestshare) || 0;
+    // A user entry carries ckpool's own persisted best, which survives its
+    // restarts — it covers the window where the pool figure is back at zero but
+    // the device has already found something.
+    const fromUsers = (ckpoolData?.users || []).reduce(
+      (max, user) => Math.max(max, Number(user?.bestever) || 0),
+      0
+    );
+    const candidate = Math.max(fromPool, fromUsers);
+
+    if (!(candidate > best.value)) return best;
+
+    // A date only when we watched the record being set, and ckpool's own
+    // runtime is the only thing that can tell us.
+    //
+    // Everything else lies at the wrong moment. A restart restores the figure
+    // from logs/users into *both* the pool status and the user file, so neither
+    // source betrays it; and "we already knew a record, so this rise is new" is
+    // wrong precisely when it matters — an upgraded device seeded from the
+    // 30-day time series meets its older, larger all-time record two seconds
+    // after ckpool starts, and would stamp it with today.
+    //
+    // Past the first minute of runtime a rise cannot be a restore: it happened
+    // while we were watching. Before that we say nothing rather than guess. The
+    // cost is a genuine record found in ckpool's first minute going undated.
+    const runtime = Number(ckpoolData?.pool?.runtime) || 0;
+    const at =
+      runtime > RESTORE_WINDOW_SECONDS ? new Date().toISOString() : null;
+
+    try {
+      // One statement, and conditional on what is stored rather than on what
+      // this instance last read. getStats runs from two schedulers at once —
+      // the push every 5 s and the time series every 60 s — and each reads
+      // pool.status for itself, so the slower one can arrive last carrying the
+      // smaller figure and undo the record. The upsert also covers the row not
+      // being there at all, which a plain update reports as nothing happening.
+      // `found_at` moves with `best_share`, null included. A date describes the
+      // record it was taken for, so carrying it onto a larger one would date a
+      // share that was never found then — and keeping it is not needed to guard
+      // against a bad read, because the WHERE below already refuses any
+      // candidate that does not beat what is stored.
+      await this.knex('solo_best_share')
+        .insert({ id: 1, best_share: candidate, found_at: at })
+        .onConflict('id')
+        .merge(['best_share', 'found_at'])
+        .where('solo_best_share.best_share', '<', candidate);
+    } catch (error) {
+      console.error('Error saving best share ever:', error.message);
+      return best;
+    }
+
+    // Read back rather than assume: the write is allowed to be declined.
+    this._bestShareEver = null;
+    return this._loadBestShareEver();
   }
 
   _notifyServicesStatus() {
@@ -23,107 +120,145 @@ class SoloService {
   // Start the solo pool (ckpool)
   async start() {
     try {
-      // Update service status in the database
-      if (this.knex) {
-        await this.knex('service_status')
-          .where({ service_name: 'solo' })
-          .update({
-            status: 'pending',
-            requested_status: 'online',
-            requested_at: new Date(),
-          });
-        this._notifyServicesStatus();
-      }
-
-      // Start the solo pool based on environment
       if (process.env.NODE_ENV === 'development') {
-        console.log('Starting dev solo pool...');
-        await devSoloService.startDevSolo();
-      } else {
-        await this._execCommand('sudo systemctl start ckpool');
-        // Wait for service to be actually active before marking online (avoids monitor overwriting to offline)
-        const becameActive = await this._waitForActive();
-        if (!becameActive) {
-          await this._updateServiceStatus('offline');
-          throw new GraphQLError('Solo pool start timed out: service did not become active');
-        }
+        await this._devTransition('online', async () => {
+          console.log('Starting dev solo pool...');
+          await devSoloService.startDevSolo();
+        });
+        await this._updateServiceStatus('online');
+        return;
       }
-
-      // Update status to online after successful start
-      await this._updateServiceStatus('online');
+      const at = await this._requestSystemd('online', 'sudo systemctl start --no-block ckpool');
+      // --no-block returns once the job is queued, so the pool is not up yet.
+      // Waiting for it here is what lets the row go to `online` the moment it
+      // is, instead of after the monitor's next look. This wait is outside the
+      // transition queue (a stop clicked meanwhile must not wait 30 s for it), so
+      // what it writes afterwards is only ever written for ITS request: see
+      // _updateServiceStatus.
+      const becameActive = await this._waitForActive();
+      if (!(await this._isCurrent(at))) return; // a newer request owns the row now
+      if (!becameActive) {
+        if (await this._stillComing()) return; // systemd is retrying: the monitor closes it
+        await this._updateServiceStatus('offline', at);
+        throw transition.timedOut('solo', 'start', 'service did not become active');
+      }
+      await this._updateServiceStatus('online', at);
     } catch (error) {
-      // Update status to offline if start failed
-      await this._updateServiceStatus('offline');
-      throw new GraphQLError(`Failed to start solo pool: ${error.message}`);
+      throw this._asFailure('start', error);
     }
   }
 
   // Stop the solo pool (ckpool)
   async stop() {
     try {
-      // Update service status in the database
-      if (this.knex) {
-        await this.knex('service_status')
-          .where({ service_name: 'solo' })
-          .update({
-            status: 'pending',
-            requested_status: 'offline',
-            requested_at: new Date(),
-          });
-        this._notifyServicesStatus();
-      }
-
-      // Stop the solo pool based on environment
       if (process.env.NODE_ENV === 'development') {
-        console.log('Stopping dev solo pool...');
-        await devSoloService.stopDevSolo();
-      } else {
-        await this._execCommand('sudo systemctl stop ckpool');
+        await this._devTransition('offline', async () => {
+          console.log('Stopping dev solo pool...');
+          await devSoloService.stopDevSolo();
+        });
+        await this._updateServiceStatus('offline');
+        return;
       }
-
-      // Update status to offline after successful stop
-      await this._updateServiceStatus('offline');
+      const at = await this._requestSystemd('offline', 'sudo systemctl stop --no-block ckpool');
+      // The stop was only queued. The row stays `pending` until the pool is
+      // really down; if it is slow, the monitor closes the transition.
+      const down = await this._waitForInactive();
+      if (down && (await this._isCurrent(at))) await this._updateServiceStatus('offline', at);
     } catch (error) {
-      // Keep status as pending if stop failed
-      throw new GraphQLError(`Failed to stop solo pool: ${error.message}`);
+      throw this._asFailure('stop', error);
     }
   }
 
   // Restart the solo pool (ckpool)
   async restart() {
     try {
-      // Update service status in the database
-      if (this.knex) {
-        await this.knex('service_status')
-          .where({ service_name: 'solo' })
-          .update({
-            status: 'pending',
-            requested_status: 'online',
-            requested_at: new Date(),
-          });
-        this._notifyServicesStatus();
-      }
-
-      // Restart the solo pool based on environment
       if (process.env.NODE_ENV === 'development') {
-        console.log('Restarting dev solo pool...');
-        await devSoloService.restartDevSolo();
-      } else {
-        await this._execCommand('sudo systemctl restart ckpool');
-        // Wait for service to be actually active before marking online (avoids "stoppato ma non riavviato" / connection issue in UI)
-        const becameActive = await this._waitForActive();
-        if (!becameActive) {
-          await this._updateServiceStatus('offline');
-          throw new GraphQLError('Solo pool restart timed out: service did not become active');
-        }
+        await this._devTransition('online', async () => {
+          console.log('Restarting dev solo pool...');
+          await devSoloService.restartDevSolo();
+        });
+        await this._updateServiceStatus('online');
+        return;
       }
-
-      // Update status to online after successful restart
-      await this._updateServiceStatus('online');
+      const at = await this._requestSystemd('online', 'sudo systemctl restart --no-block ckpool');
+      // Wait for service to be actually active before marking online (avoids "stoppato ma non riavviato" / connection issue in UI)
+      const becameActive = await this._waitForActive();
+      if (!(await this._isCurrent(at))) return;
+      if (!becameActive) {
+        if (await this._stillComing()) return; // systemd is retrying: the monitor closes it
+        await this._updateServiceStatus('offline', at);
+        throw transition.timedOut('solo', 'restart', 'service did not become active');
+      }
+      await this._updateServiceStatus('online', at);
     } catch (error) {
-      // Update status to offline if restart failed
-      await this._updateServiceStatus('offline');
-      throw new GraphQLError(`Failed to restart solo pool: ${error.message}`);
+      throw this._asFailure('restart', error);
+    }
+  }
+
+  // Ask systemd for a transition. Written to service_status first and published
+  // once accepted; put back if refused (see transition.js).
+  async _requestSystemd(requested, command) {
+    const action = command.includes(' stop ') ? 'stop' : command.includes(' restart ') ? 'restart' : 'start';
+    let requestedAt = null;
+    try {
+      if (!this.knex) {
+        await this._execCommand(command);
+        return null;
+      }
+      await transition.run(
+        this.knex,
+        'solo',
+        requested,
+        async (ctx) => {
+          requestedAt = ctx.requestedAt;
+          await this._execCommand(command);
+        },
+        { notify: () => this._notifyServicesStatus() }
+      );
+      return requestedAt;
+    } catch (error) {
+      throw transition.refused('solo', action, error);
+    }
+  }
+
+  // Is the row still the request that was made at `at`? (null: no bookkeeping.)
+  async _isCurrent(at) {
+    if (at === null || !this.knex) return true;
+    const row = await this.knex('service_status').where({ service_name: 'solo' }).first();
+    return Number(row?.requested_at) === Number(at);
+  }
+
+  // Dev: no systemd and no monitor, so the work is the dev service's own; same
+  // bookkeeping as in production, announced once it ran.
+  _devTransition(requested, work) {
+    if (!this.knex) return work();
+    return transition.run(this.knex, 'solo', requested, work, {
+      notify: () => this._notifyServicesStatus(),
+    });
+  }
+
+  // A refused command carries a clean, localisable error already (the detail is
+  // in the log); anything else here is one of our own messages (a timeout).
+  _asFailure(action, error) {
+    if (error?.extensions?.code === 'SERVICE_COMMAND_FAILED') return error;
+    return new GraphQLError(`Failed to ${action} solo pool: ${error.message}`);
+  }
+
+  // After a wait that ran out: is systemd still working on the unit (starting,
+  // stopping, or in the auto-restart delay after a failed attempt)? Then it is not off:
+  // the row stays `pending` and the service monitor settles it. Only a unit
+  // that is really down (failed, inactive) is an error for the caller.
+  async _stillComing() {
+    try {
+      const { stdout } = await this._execCommand('systemctl show -p ActiveState,SubState,Job ckpool');
+      const state = /ActiveState=(\S+)/.exec(stdout || '')?.[1];
+      // `deactivating`: the stop of a restart is still running.
+      if (['activating', 'deactivating', 'reloading'].includes(state)) return true;
+      // A start queued behind node.service (ckpool is After= it) leaves the
+      // unit `inactive` with only the job to show for it.
+      return /^Job=[1-9]\d*$/m.test(stdout || '');
+    } catch (_) {
+      return false;
     }
   }
 
@@ -171,10 +306,16 @@ class SoloService {
         }
       }
 
+      // Recorded here rather than in the scheduler's minute-by-minute sampling:
+      // this runs on every push, so a record set shortly before a ckpool restart
+      // is not lost with it.
+      const bestShareEver = await this._recordBestShare(ckpoolData);
+
       // Build the stats object
       const stats = {
         status,
         ...ckpoolData,
+        bestShareEver,
         timestamp: new Date().toISOString(),
         error: null,
       };
@@ -371,16 +512,27 @@ class SoloService {
     }
   }
 
-  // Helper method to update service status
-  async _updateServiceStatus(newStatus) {
+  // Helper method to update service status. With `at`, only if the row still
+  // belongs to the request made at that time and the monitor has not recorded a
+  // failure on it: a wait that outlived its request must not write over the
+  // request that replaced it, nor turn the monitor's `error` into `offline`.
+  async _updateServiceStatus(newStatus, at = null) {
     try {
       if (this.knex) {
-        await this.knex('service_status')
-          .where({ service_name: 'solo' })
-          .update({
-            status: newStatus,
-            last_checked: Date.now()
-          });
+        const query = this.knex('service_status').where({ service_name: 'solo' });
+        if (at !== null) query.where({ requested_at: at }).whereNot({ status: 'error' });
+        const changed = await query.update({
+          status: newStatus,
+          last_checked: Date.now()
+        });
+        // The end of the transition is a state change like the start of it, and
+        // it was the only one nobody announced. Going into `pending` published;
+        // arriving at online or offline did not, and the monitor that would
+        // otherwise have noticed finds the row already up to date and says
+        // nothing. The UI then held a stopped pool on screen for up to ten
+        // seconds — the next periodic push — while its statistics were already
+        // arriving every five.
+        if (changed) this._notifyServicesStatus();
       }
     } catch (error) {
       console.error('Error updating service status:', error);
@@ -420,7 +572,31 @@ class SoloService {
         if (status === 'failed') return false;
         // activating, inactive, etc. -> keep waiting
       } catch (err) {
-        // is-active exits non-zero when not active; keep polling
+        // is-active exits non-zero for everything but `active`, and says which on
+        // stdout: a unit that failed is an answer, not a reason to poll on.
+        if (String(err?.stdout ?? '').trim() === 'failed') return false;
+      }
+      await new Promise((r) => setTimeout(r, pollIntervalMs));
+    }
+    return false;
+  }
+
+  /**
+   * Wait for ckpool to be down after a stop (production only). Polls
+   * systemctl is-active until it says inactive or failed. A timeout is not an
+   * error: the stop was accepted and the service monitor closes the transition.
+   * @returns {Promise<boolean>} true once it is down
+   */
+  async _waitForInactive(timeoutMs = 30000, pollIntervalMs = 1500) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      try {
+        const { stdout } = await this._execCommand('systemctl is-active ckpool');
+        const status = (stdout && stdout.trim()) || '';
+        if (status === 'inactive' || status === 'failed') return true;
+      } catch (err) {
+        // is-active exits non-zero when it is not active: that is the answer.
+        if (['inactive', 'failed'].includes(String(err?.stdout ?? '').trim())) return true;
       }
       await new Promise((r) => setTimeout(r, pollIntervalMs));
     }
@@ -432,6 +608,10 @@ class SoloService {
     return new Promise((resolve, reject) => {
       exec(command, (error, stdout, stderr) => {
         if (error) {
+          // exec hands these over beside the error; `systemctl is-active` says
+          // what it found on stdout while exiting non-zero.
+          error.stdout = stdout;
+          error.stderr = stderr;
           reject(error);
           return;
         }

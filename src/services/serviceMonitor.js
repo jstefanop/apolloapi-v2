@@ -9,6 +9,9 @@ const TOPICS = require('../graphql/topics');
 
 const execAsync = promisify(exec);
 
+// Past this, a unit that keeps restarting without ever staying up is an error.
+const AUTO_RESTART_ERROR_AFTER_MS = 90000;
+
 class ServiceMonitor {
   constructor(knex, services) {
     this.knex = knex;
@@ -199,6 +202,23 @@ class ServiceMonitor {
   // This method now respects manual actions (CLI starts/stops) by detecting
   // discrepancies between actual status and requested_status, and updating
   // requested_status to reflect reality instead of fighting user actions.
+  // When did this unit first show up in `activating (auto-restart)` in an
+  // unbroken run of readings? null when it is not in that state now.
+  async trackAutoRestart(serviceName, status) {
+    this._autoRestartSince = this._autoRestartSince || {};
+    if (status === 'activating') {
+      try {
+        const { stdout } = await execAsync(`systemctl show -p SubState --value ${serviceName}`);
+        if (String(stdout || '').trim() === 'auto-restart') {
+          if (!this._autoRestartSince[serviceName]) this._autoRestartSince[serviceName] = Date.now();
+          return this._autoRestartSince[serviceName];
+        }
+      } catch (_) {}
+    }
+    delete this._autoRestartSince[serviceName];
+    return null;
+  }
+
   async checkServiceStatus(serviceName) {
     try {
       // Get database service name
@@ -224,10 +244,27 @@ class ServiceMonitor {
         };
       }
 
+      // Standard systemctl check for local services
+      let status;
+      try {
+        const { stdout, stderr } = await execAsync(`systemctl is-active ${serviceName}`);
+        status = stdout.trim();
+      } catch (error) {
+        // `is-active` exits 3 for every state but active (inactive, activating,
+        // deactivating, failed) and prints which one.
+        status = String(error.stdout || '').trim() || (error.code === 3 ? 'inactive' : 'unknown');
+      }
+
       // For miner and node, also check if they respond to API calls
-      // This provides better status detection than just systemd
+      // This provides better status detection than just systemd.
+      // A stopped unit's status comes from systemd alone, so it is not polled.
       let applicationOnline = null;
-      if ((serviceName === 'apollo-miner' || serviceName === 'node') && this.services) {
+      if (
+        (serviceName === 'apollo-miner' || serviceName === 'node') &&
+        this.services &&
+        status !== 'inactive' &&
+        status !== 'failed'
+      ) {
         try {
           if (serviceName === 'apollo-miner' && this.services.miner) {
             const minerStatus = await this.services.miner.checkOnline();
@@ -241,24 +278,6 @@ class ServiceMonitor {
           // when systemd is active but app can't connect (e.g., wrong port for testnet)
           console.log(`Application check failed for ${serviceName}: ${error.message}`);
           applicationOnline = 'rpc_error';
-        }
-      }
-
-      // Standard systemctl check for local services
-      let status;
-      try {
-        const { stdout, stderr } = await execAsync(`systemctl is-active ${serviceName}`);
-        status = stdout.trim();
-      } catch (error) {
-        // systemctl is-active returns different exit codes for different states
-        // Exit code 0: active, Exit code 3: inactive, Exit code 4: failed
-        if (error.code === 3) {
-          status = 'inactive';
-        } else if (error.code === 4) {
-          status = 'failed';
-        } else {
-          // For other exit codes, try to get status from stdout if available
-          status = error.stdout ? error.stdout.trim() : 'unknown';
         }
       }
 
@@ -378,7 +397,9 @@ class ServiceMonitor {
             `🔄 Auto-restarting failed service ${serviceName} (${dbServiceName})`
           );
           try {
-            await execAsync(`sudo systemctl restart ${serviceName}`);
+            // --no-block: a blocking restart would hold this check through the
+            // whole start, and its late write would land over newer readings.
+            await execAsync(`sudo systemctl restart --no-block ${serviceName}`);
             console.log(`✅ Successfully restarted service ${serviceName}`);
             // Override status to pending as it's restarting
             mappedStatus = 'pending';
@@ -389,6 +410,51 @@ class ServiceMonitor {
             );
             mappedStatus = 'error';
           }
+        }
+
+        // A transition in flight is protected whatever systemd happens to say.
+        // The branches above each guard only the one reading they expect — a
+        // unit `inactive` while starting, `active` while stopping — so one
+        // caught as `failed`, `deactivating`, or unreadable in the middle of a
+        // transition was written straight through as a terminal status. The UI
+        // then flashed "the pool is off" two seconds after someone pressed
+        // Start. Measured locally: pending -> offline -> online inside three
+        // seconds, with the panel reappearing in between.
+        if (existing.status === 'pending' && existing.requested_status) {
+          const wantsOnline = existing.requested_status === 'online';
+          const window = wantsOnline ? startGracePeriod : stopGracePeriod;
+          // Settle the moment reality matches the request instead of waiting
+          // for the next tick to reason about it — the point of this is to be
+          // quicker, not only quieter.
+          // `failed` is systemd's terminal answer in both directions. Holding
+          // it as pending would hide the only signal a misconfigured unit ever
+          // gives: ckpool with a bad pool address fails in under a second, and
+          // the user would watch a spinner for ninety seconds instead.
+          const arrived =
+            status === 'failed' ||
+            (wantsOnline ? status === 'active' : status === 'inactive');
+
+          if (!arrived && timeSinceRequest <= window) {
+            isWithinGracePeriod = true;
+            mappedStatus = 'pending';
+          }
+        }
+      }
+
+      // A ckpool that crashes on start sits in `activating (auto-restart)`
+      // forever under Restart=always and never reaches `failed`, so the user
+      // would see a spinner for good. Past the start grace window that is an
+      // error. Limited to ckpool: miner and node have an application check that
+      // already reports a unit that is up but not working.
+      if (serviceName === 'ckpool') {
+        const loopSince = await this.trackAutoRestart(serviceName, status);
+        if (
+          !isWithinGracePeriod &&
+          loopSince !== null &&
+          Date.now() - loopSince > AUTO_RESTART_ERROR_AFTER_MS
+        ) {
+          console.log(`${serviceName} has been in auto-restart for over ${AUTO_RESTART_ERROR_AFTER_MS / 1000}s: error`);
+          mappedStatus = 'error';
         }
       }
 
@@ -402,9 +468,14 @@ class ServiceMonitor {
       }
       // Special handling for services with application check (miner, node)
       else if (applicationOnline) {
+        // Still stopping, whatever the application says: a node flushing to
+        // disk stops answering RPC well before the unit is down.
+        if (status === 'deactivating') {
+          finalStatus = 'pending';
+        }
         // If systemd says active but RPC connection failed, it's a config error
         // (e.g., wrong port for testnet, wrong credentials, etc.)
-        if ((status === 'active' || status === 'activating') && 
+        else if ((status === 'active' || status === 'activating') && 
             applicationOnline === 'rpc_error') {
           finalStatus = 'error';
         }
@@ -506,6 +577,12 @@ class ServiceMonitor {
         .first();
 
       if (existing && existing.requested_at) {
+        // requested_at holds milliseconds. Node binds a Date to this column as
+        // an integer and reading it back works either way, but jest runs under
+        // jsdom, where a jsdom Date fails knex's cross-realm instanceof check
+        // and is bound as the string "[object Object]" — so a Date written by a
+        // service is readable on a device and unreadable in the suite. Writing
+        // the number everywhere keeps the two honest with each other.
         const timeSinceRequest = Date.now() - new Date(existing.requested_at).getTime();
         const startGracePeriod = 45000; // 45 s — service has been explicitly started
         const stopGracePeriod  = 20000; // 20 s — service has been explicitly stopped
@@ -528,6 +605,31 @@ class ServiceMonitor {
           timeSinceRequest <= stopGracePeriod
         ) {
           status = 'offline';
+        }
+
+        // And don't call a transition finished before it is. The two rules
+        // above only stop a settled status being dragged back to pending; this
+        // is the opposite direction, and it is the one that showed: a check
+        // reporting "offline" two seconds into a start is the pool not being up
+        // *yet*, and writing it through made the panel reappear mid-start.
+        //
+        // The production path has the same shape but not the same numbers: 45s
+        // and 20s here against 90s and 30s there, and 'error' here where
+        // systemd says 'failed'. The windows differ because these checks ask
+        // the application directly and settle sooner — but it does mean a
+        // transition still protected on a device can be released early in
+        // development, so a flap seen on hardware may not reproduce locally.
+        // If that ever bites, make the windows equal before assuming anything
+        // else changed.
+        if (existing.status === 'pending' && existing.requested_status) {
+          const wantsOnline = existing.requested_status === 'online';
+          const window = wantsOnline ? startGracePeriod : stopGracePeriod;
+          // 'error' is this path's terminal failure, as `failed` is systemd's.
+          const arrived =
+            status === 'error' ||
+            (wantsOnline ? status === 'online' : status === 'offline');
+
+          if (!arrived && timeSinceRequest <= window) status = 'pending';
         }
       }
 

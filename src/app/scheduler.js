@@ -92,8 +92,8 @@ async function initServiceStatusRows() {
         service_name: service,
         status: 'unknown',  // Start as unknown until ServiceMonitor checks
         requested_status: defaultRequestedStatus,
-        requested_at: defaultRequestedStatus ? new Date() : null,
-        last_checked: new Date(),
+        requested_at: defaultRequestedStatus ? Date.now() : null,
+        last_checked: Date.now(),
       });
       
       console.log(`Initialized service status for ${service} with requested_status=${defaultRequestedStatus}`);
@@ -440,10 +440,24 @@ async function pushMcuStats() {
 /**
  * Push Node stats to all active WebSocket subscribers.
  * Runs every 8 seconds — replaces the client-side 8 s poll.
+ * bitcoind is not polled while the service monitor reports the node offline.
  */
 async function pushNodeStats() {
   try {
-    const result = await withTimeout(services.node.getStats(), 10000, 'node.getStats');
+    const nodeService = await knex('service_status')
+      .select('status')
+      .where({ service_name: 'node' })
+      .first();
+    // The answer RPC gives while the unit is down; the UI keys "node is not
+    // running" on ECONNREFUSED.
+    const result = nodeService?.status === 'offline'
+      ? {
+          stats: {
+            error: { code: 'ECONNREFUSED', message: 'Node is not running' },
+            timestamp: new Date().toISOString(),
+          },
+        }
+      : await withTimeout(services.node.getStats(), 10000, 'node.getStats');
     pubsub.publish(TOPICS.NODE, { node: { result, error: null } });
     if (process.env.NODE_ENV === 'development') console.log('[PubSub] NODE published');
   } catch (e) {

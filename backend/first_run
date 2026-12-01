@@ -5,7 +5,10 @@ DEVICE=/dev/nvme0n1p1
 /usr/lib/armbian/armbian-resize-filesystem start
 
 
-if [ ! -b "$DEVICE"  ]; then
+if [ ! -b /dev/nvme0n1 ]; then
+	# No node drive. swap.service still runs in /media/nvme.
+	mkdir -p /media/nvme
+elif [ ! -b "$DEVICE"  ]; then
         #format nvme drive if it has not been formatted yet
 	parted /dev/nvme0n1 mklabel gpt -s
 	parted -a opt /dev/nvme0n1 mkpart primary ext4 0% 100% -s
@@ -22,7 +25,7 @@ else
 	mount /dev/nvme0n1p1 /media/nvme
 fi
 
-chown -R futurebit /media/nvme/Bitcoin/
+[ -d /media/nvme/Bitcoin ] && chown -R futurebit /media/nvme/Bitcoin/
 
 BITCOIN_LINK=/home/futurebit/.bitcoin
 if [ -e "$BITCOIN_LINK" ] && [ ! -L "$BITCOIN_LINK" ]; then
@@ -35,9 +38,16 @@ fi
 
 
 #configure swap
-fallocate -l 3G /media/nvme/swapfile
-chmod 600 /media/nvme/swapfile
-mkswap /media/nvme/swapfile
+# Without a mounted drive /media/nvme is a directory on the SD card.
+if mountpoint -q /media/nvme; then
+	fallocate -l 3G /media/nvme/swapfile
+	chmod 600 /media/nvme/swapfile
+	mkswap /media/nvme/swapfile
+fi
 
+# Hand the mount over to rc.local for every later boot. It has to be guarded:
+# rc.local is `#!/bin/sh -e`, and a device with no drive is a supported state
+# since the node reports it for itself — an unguarded mount left rc-local.service
+# failed at every boot, and would silently skip anything added after this line.
 sed -i '$ d' /etc/rc.local
-sed -i "\$i mount \/dev\/nvme0n1p1 \/media\/nvme" /etc/rc.local
+sed -i "\$i [ -b \/dev\/nvme0n1p1 ] \&\& mount \/dev\/nvme0n1p1 \/media\/nvme || true" /etc/rc.local
