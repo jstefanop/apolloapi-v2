@@ -244,10 +244,27 @@ class ServiceMonitor {
         };
       }
 
+      // Standard systemctl check for local services
+      let status;
+      try {
+        const { stdout, stderr } = await execAsync(`systemctl is-active ${serviceName}`);
+        status = stdout.trim();
+      } catch (error) {
+        // `is-active` exits 3 for every state but active (inactive, activating,
+        // deactivating, failed) and prints which one.
+        status = String(error.stdout || '').trim() || (error.code === 3 ? 'inactive' : 'unknown');
+      }
+
       // For miner and node, also check if they respond to API calls
-      // This provides better status detection than just systemd
+      // This provides better status detection than just systemd.
+      // A stopped unit's status comes from systemd alone, so it is not polled.
       let applicationOnline = null;
-      if ((serviceName === 'apollo-miner' || serviceName === 'node') && this.services) {
+      if (
+        (serviceName === 'apollo-miner' || serviceName === 'node') &&
+        this.services &&
+        status !== 'inactive' &&
+        status !== 'failed'
+      ) {
         try {
           if (serviceName === 'apollo-miner' && this.services.miner) {
             const minerStatus = await this.services.miner.checkOnline();
@@ -262,17 +279,6 @@ class ServiceMonitor {
           console.log(`Application check failed for ${serviceName}: ${error.message}`);
           applicationOnline = 'rpc_error';
         }
-      }
-
-      // Standard systemctl check for local services
-      let status;
-      try {
-        const { stdout, stderr } = await execAsync(`systemctl is-active ${serviceName}`);
-        status = stdout.trim();
-      } catch (error) {
-        // `is-active` exits 3 for every state but active (inactive, activating,
-        // deactivating, failed) and prints which one.
-        status = String(error.stdout || '').trim() || (error.code === 3 ? 'inactive' : 'unknown');
       }
 
       // Get current requested status from database (needed for both status mapping and auto-start)

@@ -198,4 +198,22 @@ describe('the state systemd reports', () => {
     const row = await knex('service_status').where({ service_name: 'node' }).first();
     expect(row.status).toBe('pending');
   });
+
+  it.each([
+    ['inactive', false, 'offline'],
+    ['active', true, 'online'],
+  ])('with the node %s: asks bitcoind %s, writes %s', async (reading, asked, status) => {
+    delete process.env.BITCOIN_NODE_HOST;
+    global.__systemd = reading;
+    await knex('service_status').where({ service_name: 'node' }).del();
+    await knex('service_status').insert({ service_name: 'node', status: 'unknown' });
+    const checkOnline = jest.fn(async () => ({ online: { status: 'online' } }));
+    const monitor = monitorFactory(knex, { node: { checkOnline } });
+
+    await monitor.checkServiceStatus('node');
+
+    expect(checkOnline).toHaveBeenCalledTimes(asked ? 1 : 0);
+    const row = await knex('service_status').where({ service_name: 'node' }).first();
+    expect(row.status).toBe(status);
+  });
 });
