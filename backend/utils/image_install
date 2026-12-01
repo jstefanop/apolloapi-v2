@@ -362,7 +362,13 @@ systemctl disable tor.service
 # Enable and start the services
 systemctl enable apollo-api.service
 systemctl enable apollo-ui-v2.service
-systemctl enable swap.service
+# The Standard has no node drive, and swap must not go on the SD card.
+# Read in a subshell: armbian-release also sets BRANCH.
+if [ "$(. /etc/armbian-release 2>/dev/null; echo "${BOARD_NAME:-}")" = "Apollo 3 Standard" ]; then
+    systemctl disable swap.service
+else
+    systemctl enable swap.service
+fi
 systemctl enable rc-local.service
 systemctl enable apollo-miner.service
 systemctl enable node.service
