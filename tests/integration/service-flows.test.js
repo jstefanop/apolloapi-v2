@@ -10,23 +10,30 @@ describe('T1 — node software switch (Settings.update nodeSoftware)', () => {
     } }
   }`;
 
-  it('switches to Core 31.0: enum→backend conversion, triggers switch, persists', async () => {
+  it('switches to Core 32.1: enum→backend conversion, triggers switch, persists', async () => {
     const spy = jest.spyOn(utils.auth, 'switchBitcoinSoftware').mockResolvedValue({ success: true });
-    const res = await run(UPDATE, { variables: { in: { nodeSoftware: 'core_31_0' } } });
+    const res = await run(UPDATE, { variables: { in: { nodeSoftware: 'core_32_1' } } });
 
     expect(res.errors).toBeUndefined();
     expect(res.data.Settings.update.error).toBeNull();
     // persisted + round-trips back in enum format
-    expect(res.data.Settings.update.result.settings.nodeSoftware).toBe('core_31_0');
-    // switch invoked with the backend format (core_31_0 -> core-31.0)
-    expect(spy).toHaveBeenCalledWith('core-31.0');
+    expect(res.data.Settings.update.result.settings.nodeSoftware).toBe('core_32_1');
+    // switch invoked with the backend format (core_32_1 -> core-32.1)
+    expect(spy).toHaveBeenCalledWith('core-32.1');
   });
 
-  it('switches to Knots 29.3', async () => {
+  it('switches to Core 30.5', async () => {
+    const spy = jest.spyOn(utils.auth, 'switchBitcoinSoftware').mockResolvedValue({ success: true });
+    const res = await run(UPDATE, { variables: { in: { nodeSoftware: 'core_30_5' } } });
+    expect(res.data.Settings.update.result.settings.nodeSoftware).toBe('core_30_5');
+    expect(spy).toHaveBeenCalledWith('core-30.5');
+  });
+
+  it('rejects a retired build at the schema', async () => {
     const spy = jest.spyOn(utils.auth, 'switchBitcoinSoftware').mockResolvedValue({ success: true });
     const res = await run(UPDATE, { variables: { in: { nodeSoftware: 'knots_29_3' } } });
-    expect(res.data.Settings.update.result.settings.nodeSoftware).toBe('knots_29_3');
-    expect(spy).toHaveBeenCalledWith('knots-29.3');
+    expect(res.errors).toBeDefined();
+    expect(spy).not.toHaveBeenCalled();
   });
 
   it('rejects an unknown node software version at the schema (enum guard)', async () => {

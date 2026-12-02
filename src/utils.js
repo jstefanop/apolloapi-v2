@@ -733,8 +733,8 @@ module.exports.auth = {
     
     try {
       // Validate target software
-      if (!['core-25.1', 'core-28.1', 'core-29.2', 'core-31.0', 'knots-29.2', 'knots-29.3'].includes(targetSoftware)) {
-        throw new Error(`Invalid software: ${targetSoftware}. Valid options: core-25.1, core-28.1, core-29.2, core-31.0, knots-29.2, knots-29.3`);
+      if (!['core-30.5', 'core-31.3', 'core-32.1'].includes(targetSoftware)) {
+        throw new Error(`Invalid software: ${targetSoftware}. Valid options: core-30.5, core-31.3, core-32.1`);
       }
 
       console.log(`Switching Bitcoin software to ${targetSoftware}...`);

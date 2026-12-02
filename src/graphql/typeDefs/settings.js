@@ -8,7 +8,7 @@ module.exports = gql`
   # super_eco is Apollo III only; the USB miners fall back to eco.
   enum MinerMode { super_eco, eco, balanced, turbo, custom }
   enum TemperatureUnit { f, c }
-  enum NodeSoftware { core_25_1, core_28_1, core_29_2, core_31_0, knots_29_2, knots_29_3 }
+  enum NodeSoftware { core_30_5, core_31_3, core_32_1 }
 
   type SettingsActions {
     list: SettingListOutput! @auth
