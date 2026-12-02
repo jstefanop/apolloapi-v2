@@ -154,6 +154,54 @@ mine="$(spawn 0 "$CKPOOL_DIR/ckpool")"
 echo "$mine" > "$CKPOOL_PIDFILE"
 bash "$DIR/ckpool_start.sh" >/dev/null 2>&1
 check "start: pid file naming our live ckpool kept" "1" "$( [ -e "$CKPOOL_PIDFILE" ] && echo 1 || echo 0 )"
+rm -f "$CKPOOL_PIDFILE"
+
+# The per-run best share is zeroed in the files ckpool restores it from, in the
+# type each one is read back as; nothing else in them changes.
+mkdir -p "$CKPOOL_DIR/logs/pool" "$CKPOOL_DIR/logs/users"
+pool_status() {
+    printf '%s\n' \
+        '{"runtime": 86400, "lastupdate": 1764633600, "Users": 1, "Workers": 1, "Idle": 0, "Disconnected": 0}' \
+        '{"hashrate1m": "1.21T", "hashrate5m": "1.2T", "hashrate15m": "1.2T", "hashrate1hr": "1.2T", "hashrate6hr": "1.19T", "hashrate1d": "1.18T", "hashrate7d": "1.17T"}' \
+        "{\"diff\": 0.0123, \"accepted\": 123456789, \"rejected\": 1234, \"bestshare\": $1, \"SPS1m\": 0.5, \"SPS5m\": 0.5, \"SPS15m\": 0.5, \"SPS1h\": 0.5}"
+}
+user_file() {
+    cat <<JSON
+{
+ "hashrate1m": "1.21T",
+ "lastshare": 1764633600,
+ "workers": 1,
+ "shares": 123456789,
+ "bestshare": $1,
+ "bestever": 98765432109,
+ "authorised": 1764547200,
+ "worker": [
+  {
+   "workername": "bc1qexample.apollo",
+   "hashrate1m": "1.21T",
+   "lastshare": 1764633600,
+   "shares": 123456789,
+   "bestshare": $2,
+   "bestever": 98765432109
+  }
+ ]
+}
+JSON
+}
+pool_status 987654321 > "$CKPOOL_DIR/logs/pool/pool.status"
+user_file 1.2345678901234e+09 4321.5 > "$CKPOOL_DIR/logs/users/bc1qexample"
+bash "$DIR/ckpool_start.sh" >/dev/null 2>"$tmp/err"; rc=$?
+check "start: exits 0 with best shares on disk"   "0" "$rc"
+check "start: pool bestshare zeroed as an integer" "$(pool_status 0)" "$(cat "$CKPOOL_DIR/logs/pool/pool.status")"
+check "start: user and worker bestshare zeroed as reals, bestever kept" \
+    "$(user_file 0.0 0.0)" "$(cat "$CKPOOL_DIR/logs/users/bc1qexample")"
+check "start: nothing on stderr"                  "" "$(cat "$tmp/err")"
+rm -rf "$CKPOOL_DIR/logs/pool" "$CKPOOL_DIR/logs/users"
+: > "$STUB_LOG"
+bash "$DIR/ckpool_start.sh" >/dev/null 2>"$tmp/err"; rc=$?
+check "start: no pool or users logs is fine"      "0" "$rc"
+check "start: ...and still launches ckpool"       "1" "$(grep -c -- "-dmS ckpool" "$STUB_LOG")"
+check "start: ...with nothing on stderr"          "" "$(cat "$tmp/err")"
 
 echo
 echo "$pass passed, $fail failed"
