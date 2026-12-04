@@ -234,7 +234,7 @@ class SettingsService {
       // provided nodeSoftware: a partial update (e.g. the automation setting only
       // minerMode) leaves convertedInput.nodeSoftware undefined, and comparing the
       // stored 'core-31.0' against undefined read as a switch — needlessly running
-      // switchBitcoinSoftware, which stops and restarts bitcoind on every mode change.
+      // switchBitcoinSoftware on every mode change.
       const oldSoftwareBackend = oldSettings.nodeSoftware ? this._enumToBackendFormat(oldSettings.nodeSoftware) : null;
       const isBitcoinSoftwareChanging =
         convertedInput.nodeSoftware != null && oldSoftwareBackend !== convertedInput.nodeSoftware;

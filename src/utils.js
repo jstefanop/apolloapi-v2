@@ -725,12 +725,11 @@ module.exports.auth = {
     }
   },
 
-  // Safely switch Bitcoin software
+  // Install the bitcoind build for `targetSoftware`. The running node is left
+  // alone: the new build is renamed into place, so a running bitcoind keeps its
+  // own copy and the next start runs the new build. The save that changed the
+  // build restarts the node once.
   async switchBitcoinSoftware(targetSoftware) {
-    // Check initial service state
-    let wasServiceRunning = false;
-    let wasServiceEnabled = false;
-    
     try {
       // Validate target software
       if (!['core-30.5', 'core-31.3', 'core-32.1'].includes(targetSoftware)) {
@@ -744,211 +743,35 @@ module.exports.auth = {
         return { success: true, message: `[DEV] Would switch to ${targetSoftware}` };
       }
 
-      try {
-        wasServiceRunning = await execWithSudo('systemctl is-active node') === 'active';
-        wasServiceEnabled = await execWithSudo('systemctl is-enabled node') === 'enabled';
-        console.log(`Initial service state - Running: ${wasServiceRunning}, Enabled: ${wasServiceEnabled}`);
-      } catch (statusErr) {
-        console.log('Could not check initial service status:', statusErr.message);
-        // Set default values if we can't check status
-        wasServiceRunning = false;
-        wasServiceEnabled = false;
-      }
-
-      // Get architecture and paths first
-      const arch = os.machine();
       const apolloDir = '/opt/apolloapi';
-      const sourcePath = `${apolloDir}/backend/node/bin/${targetSoftware}/${arch}/bitcoind`;
+      const sourcePath = `${apolloDir}/backend/node/bin/${targetSoftware}/${os.machine()}/bitcoind`;
       const destPath = `${apolloDir}/backend/node/bitcoind`;
 
-      // Already on the target build? The binary is static per version, so
-      // re-copying it costs ~30s of node downtime for nothing — and this runs on
-      // every boot via manageBitcoinConf, delaying the API and forcing a browser
-      // refresh. cmp exits 0 when identical: skip the whole switch then.
+      // This runs on every boot via manageBitcoinConf. cmp exits 0 when the
+      // build is already in place.
       try {
         await execWithSudo(`cmp -s "${sourcePath}" "${destPath}"`);
         console.log(`Bitcoin software already ${targetSoftware}, nothing to switch`);
         return { success: true, message: `Already on ${targetSoftware}` };
       } catch (_) {
-        // Differ or dest missing → fall through and do the real switch.
+        // Differ or dest missing: install it.
       }
 
-      // Stop node service if running
-      if (wasServiceRunning) {
-        try {
-          console.log('Stopping node service...');
-          await execWithSudo('systemctl stop node');
-          
-          // Wait for service to stop
-          await new Promise(resolve => setTimeout(resolve, 3000));
-          
-          // Check if service is actually stopped
-          let maxRetries = 10;
-          let retryCount = 0;
-          let serviceStopped = false;
-          
-          while (retryCount < maxRetries && !serviceStopped) {
-            try {
-              const statusCheck = await execWithSudo('systemctl is-active node');
-              if (statusCheck.trim() === 'active') {
-                console.log(`Service still active, waiting... (attempt ${retryCount + 1}/${maxRetries})`);
-                await new Promise(resolve => setTimeout(resolve, 2000));
-                retryCount++;
-              } else {
-                serviceStopped = true;
-                console.log('Node service stopped successfully');
-              }
-            } catch (statusCheckErr) {
-              // If command fails, service is likely stopped
-              serviceStopped = true;
-              console.log('Node service appears to be stopped');
-            }
-          }
-          
-          // If service is still running, force kill
-          if (!serviceStopped) {
-            console.log('Warning: Node service is still running, forcing stop...');
-            try {
-              await execWithSudo('systemctl kill node');
-              await new Promise(resolve => setTimeout(resolve, 2000));
-            } catch (killErr) {
-              console.log('Could not force kill service:', killErr.message);
-            }
-          }
-          
-          // Wait for bitcoind process to fully terminate and file to be available
-          console.log('Waiting for bitcoind process to terminate...');
-          maxRetries = 15;
-          retryCount = 0;
-          let fileAvailable = false;
-          
-          while (retryCount < maxRetries && !fileAvailable) {
-            try {
-              // Check if file is in use using fuser (more reliable than lsof)
-              const fuserCheck = await execWithSudo(`fuser ${destPath} 2>/dev/null || true`);
-              if (!fuserCheck.trim()) {
-                // File is not in use, verify we can access it
-                try {
-                  await execWithSudo(`test -f ${destPath}`);
-                  fileAvailable = true;
-                  console.log('File is no longer in use and available');
-                } catch (testErr) {
-                  console.log(`File check failed, waiting... (attempt ${retryCount + 1}/${maxRetries})`);
-                  await new Promise(resolve => setTimeout(resolve, 2000));
-                  retryCount++;
-                }
-              } else {
-                console.log(`File still in use, waiting... (attempt ${retryCount + 1}/${maxRetries})`);
-                await new Promise(resolve => setTimeout(resolve, 2000));
-                retryCount++;
-              }
-            } catch (checkErr) {
-              // If fuser fails, try a different approach - check if process exists
-              try {
-                const pgrepCheck = await execWithSudo(`pgrep -f "bitcoind.*datadir" || true`);
-                if (!pgrepCheck.trim()) {
-                  fileAvailable = true;
-                  console.log('No bitcoind process found, file should be available');
-                } else {
-                  console.log(`Bitcoind process still running, waiting... (attempt ${retryCount + 1}/${maxRetries})`);
-                  await new Promise(resolve => setTimeout(resolve, 2000));
-                  retryCount++;
-                }
-              } catch (pgrepErr) {
-                // If all checks fail, assume file is available after a wait
-                console.log('Could not verify file status, waiting before proceeding...');
-                await new Promise(resolve => setTimeout(resolve, 3000));
-                fileAvailable = true;
-              }
-            }
-          }
-          
-          if (!fileAvailable) {
-            console.log('Warning: File may still be in use, but proceeding with copy attempt...');
-          }
-        } catch (stopErr) {
-          console.log('Warning: Could not stop node service:', stopErr.message);
-          // Don't throw error, just continue with the switch
-          console.log('Continuing with software switch...');
-        }
-      } else {
-        console.log('Node service was not running, no need to stop it');
-      }
-
-      // Check if source binary exists
+      // `install` deletes its destination before writing, so a write that failed
+      // partway would leave no bitcoind to start. The rename swaps in only a
+      // complete copy.
+      const tmpPath = `${destPath}.new`;
       try {
-        await execWithSudo(`test -f ${sourcePath}`);
-      } catch (testErr) {
-        throw new Error(`Source binary not found: ${sourcePath}`);
+        await execWithSudo(`install -o futurebit -m 755 "${sourcePath}" "${tmpPath}"`);
+        await execWithSudo(`mv -f "${tmpPath}" "${destPath}"`);
+      } catch (installErr) {
+        await execWithSudo(`rm -f "${tmpPath}"`).catch(() => {});
+        throw installErr;
       }
-
-      // Create backup of current binary
-      try {
-        await execWithSudo(`cp ${destPath} ${destPath}.backup`);
-        console.log('Created backup of current bitcoind binary');
-      } catch (backupErr) {
-        console.log('Could not create backup:', backupErr.message);
-      }
-
-      // Copy new binary
-      try {
-        await execWithSudo(`cp ${sourcePath} ${destPath}`);
-        await execWithSudo(`chmod +x ${destPath}`);
-        console.log(`Copied ${sourcePath} to ${destPath}`);
-      } catch (copyErr) {
-        console.log('Error copying binary:', copyErr.message);
-        
-        // Try to restore backup if copy failed
-        try {
-          await execWithSudo(`cp ${destPath}.backup ${destPath}`);
-          console.log('Restored backup binary after copy failure');
-        } catch (restoreErr) {
-          console.log('Could not restore backup:', restoreErr.message);
-        }
-        throw new Error(`Failed to copy binary: ${copyErr.message}`);
-      }
-
-      // Start node service only if it was running initially
-      if (wasServiceRunning && wasServiceEnabled) {
-        try {
-          console.log('Starting node service (was running initially)...');
-          await execWithSudo('systemctl start node');
-          
-          // Wait and check if service started successfully
-          await new Promise(resolve => setTimeout(resolve, 3000));
-          const statusCheck = await execWithSudo('systemctl is-active node');
-          if (statusCheck === 'active') {
-            console.log('Node service started successfully');
-          } else {
-            console.log('Warning: Node service may not have started properly');
-            console.log('Check logs with: journalctl -u node.service');
-          }
-        } catch (startErr) {
-          console.log('Warning: Could not start node service:', startErr.message);
-          console.log('You may need to start it manually with: systemctl start node');
-        }
-      } else if (wasServiceEnabled && !wasServiceRunning) {
-        console.log('Node service is enabled but was not running initially, not starting it');
-      } else {
-        console.log('Node service is not enabled, not starting it');
-      }
-
-      console.log(`Successfully switched to ${targetSoftware}`);
-      return { success: true, message: `Successfully switched to ${targetSoftware}` };
-
+      console.log(`Installed ${sourcePath} as ${destPath}`);
+      return { success: true, message: `Switched to ${targetSoftware}` };
     } catch (err) {
       console.log('Error in switchBitcoinSoftware:', err.message);
-      
-      // Try to start the service if something went wrong and it was running initially
-      if (isProduction() && wasServiceRunning && wasServiceEnabled) {
-        try {
-          console.log('Attempting to start node service after error (was running initially)...');
-          await execWithSudo('systemctl start node');
-        } catch (recoveryErr) {
-          console.log('Could not start node service in recovery:', recoveryErr.message);
-        }
-      }
-      
       return { success: false, message: err.message };
     }
   },
