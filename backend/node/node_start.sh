@@ -17,6 +17,9 @@ CONF_IBD_16G="${CONF_BASE}/bitcoin-ibd-16gb.conf"
 # Destination config
 CONF_DST="${NODE_DIR}/bitcoin.conf"
 
+# Test chain written by utils/node_chain.sh; no file means mainnet
+CHAIN_FILE="${NODE_DIR}/chain"
+
 # Default selection
 SRC_CONF="$CONF_SYNCED"
 
@@ -102,9 +105,22 @@ fi
 log "Node storage OK: $MOUNTPOINT mounted from $NODE_PARTITION"
 # --- end validation ---
 
+CHAIN=""
+if [ -s "$CHAIN_FILE" ]; then
+    CHAIN="$(tr -d '[:space:]' < "$CHAIN_FILE")"
+    case "$CHAIN" in
+        ''|*[!a-z0-9]*) log "WARN: ignoring $CHAIN_FILE: not a chain name"; CHAIN="" ;;
+    esac
+fi
+
 # Determine sync state (default unsynced)
 synced=1
-if [ -x "$CHECK_SYNC" ]; then
+if [ -n "$CHAIN" ]; then
+    # The IBD configs are for mainnet: blocksonly leaves templates empty, no ZMQ,
+    # and nothing restarts the node onto the synced config after a sync.
+    synced=0
+    log "Chain=$CHAIN -> skipping the sync check"
+elif [ -x "$CHECK_SYNC" ]; then
     if "$CHECK_SYNC"; then
         synced=0
     else
@@ -131,13 +147,21 @@ fi
 # A settings.json truncated on the way down stops every start before bitcoind
 # even opens its log. The launcher clears it rather than looping on it.
 . /opt/apolloapi/backend/lib/node_datadir.sh
-if aside="$(node_datadir_heal_settings /media/nvme/Bitcoin)" && [ -n "$aside" ]; then
+if aside="$(node_datadir_heal_settings "/media/nvme/Bitcoin${CHAIN:+/$CHAIN}")" && [ -n "$aside" ]; then
     log "WARN: settings.json was not valid JSON (a full disk does this); moved to $aside"
 fi
 # --- end ---
+
+# -rpcport on the command line applies to every chain, so the API and ckpool
+# keep 127.0.0.1:8332.
+CHAIN_ARGS=()
+if [ -n "$CHAIN" ]; then
+    CHAIN_ARGS=(-chain="$CHAIN" -rpcport=8332)
+fi
 
 # Start bitcoind
 screen -dmS node \
     /opt/apolloapi/backend/node/bitcoind \
     -datadir=/media/nvme/Bitcoin \
-    -conf="$CONF_DST"
+    -conf="$CONF_DST" \
+    "${CHAIN_ARGS[@]}"

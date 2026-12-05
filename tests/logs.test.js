@@ -162,4 +162,28 @@ describe('Logs API', () => {
       expect(true).toBe(true);
     });
   });
+
+  describe('node log path', () => {
+    const { nodeLogPath } = require('../src/services/logs');
+    const fsp = require('fs').promises;
+    const flag = (result) => jest.spyOn(fsp, 'readFile').mockImplementation(() => result);
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it('is the mainnet log without a chain file', async () => {
+      flag(Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })));
+      await expect(nodeLogPath()).resolves.toBe('/media/nvme/Bitcoin/debug.log');
+    });
+
+    it("is the test chain's log in its subfolder", async () => {
+      const read = flag(Promise.resolve('testnet4\n'));
+      await expect(nodeLogPath()).resolves.toBe('/media/nvme/Bitcoin/testnet4/debug.log');
+      expect(read.mock.calls[0][0]).toMatch(/backend\/node\/chain$/);
+    });
+
+    it('ignores a chain file that is not a plain chain name', async () => {
+      flag(Promise.resolve('../x; rm -rf /'));
+      await expect(nodeLogPath()).resolves.toBe('/media/nvme/Bitcoin/debug.log');
+    });
+  });
 });

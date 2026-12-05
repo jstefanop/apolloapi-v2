@@ -1,6 +1,7 @@
 // tests/node.test.js
 const { knex } = require('../src/db');
 const nodeResolver = require('../src/graphql/resolvers/node');
+const createNodeService = require('../src/services/node');
 
 describe('Node API', () => {
   beforeEach(async () => {
@@ -247,6 +248,22 @@ describe('Node API', () => {
 
       expect(result.error).toBeNull();
       expect(mockNodeService.format).toHaveBeenCalled();
+    });
+  });
+
+  describe('NodeService._formatBlockchainInfo', () => {
+    it('maps the chain from getblockchaininfo', () => {
+      const info = createNodeService({}, {})._formatBlockchainInfo(
+        {
+          chain: 'testnet4',
+          blocks: 120000,
+          headers: 120000,
+          size_on_disk: 1024,
+          verificationprogress: 1,
+        },
+        { time: 1764806400 }
+      );
+      expect(info).toMatchObject({ chain: 'testnet4', blocks: 120000, sizeOnDisk: '1024' });
     });
   });
 });

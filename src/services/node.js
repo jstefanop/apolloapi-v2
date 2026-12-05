@@ -423,6 +423,7 @@ class NodeService {
   _formatBlockchainInfo(unrefinedBlockchainInfo, block) {
     try {
       return {
+        chain: unrefinedBlockchainInfo.chain,
         blocks: unrefinedBlockchainInfo.blocks,
         blockTime: block.time,
         headers: unrefinedBlockchainInfo.headers,
