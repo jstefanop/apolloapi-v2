@@ -66,6 +66,10 @@ module.exports = gql`
     startdiff: Int
     mindiff: Int
     nodeSoftware: NodeSoftware
+    nodeLimitOpReturn: Boolean
+    nodeLegacyMinFees: Boolean
+    nodeRejectOpReturn: Boolean
+    nodeRejectBareMultisig: Boolean
   }
 
   type Settings {
@@ -99,5 +103,9 @@ module.exports = gql`
     startdiff: Int
     mindiff: Int
     nodeSoftware: NodeSoftware
+    nodeLimitOpReturn: Boolean
+    nodeLegacyMinFees: Boolean
+    nodeRejectOpReturn: Boolean
+    nodeRejectBareMultisig: Boolean
   }
 `;

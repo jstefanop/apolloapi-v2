@@ -154,6 +154,27 @@ describe('T1 — node parameters (Settings.update) regenerate bitcoin.conf', () 
     expect(res.data.Settings.update.result.settings.nodeUserConf).toBe('maxmempool=300');
     expect(spy).toHaveBeenCalled();
   });
+
+  it('changing a mempool policy switch persists and passes it to manageBitcoinConf', async () => {
+    const spy = jest.spyOn(utils.auth, 'manageBitcoinConf').mockResolvedValue(undefined);
+    const res = await run(
+      `query($in: SettingsUpdateInput!) { Settings { update(input: $in) {
+        result { settings { nodeLimitOpReturn nodeLegacyMinFees nodeRejectOpReturn nodeRejectBareMultisig } }
+        error { message } } } }`,
+      { variables: { in: { nodeLimitOpReturn: true, nodeRejectBareMultisig: true } } }
+    );
+    expect(res.data.Settings.update.error).toBeNull();
+    expect(res.data.Settings.update.result.settings).toEqual({
+      nodeLimitOpReturn: true,
+      nodeLegacyMinFees: false,
+      nodeRejectOpReturn: false,
+      nodeRejectBareMultisig: true,
+    });
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({ nodeLimitOpReturn: 1, nodeRejectBareMultisig: 1 }),
+      expect.anything()
+    );
+  });
 });
 
 describe('T1 — service action triggers a services-status push', () => {

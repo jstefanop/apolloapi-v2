@@ -196,6 +196,10 @@ beforeAll(async () => {
         table.integer('startdiff').defaultTo(null);
         table.integer('mindiff').defaultTo(null);
         table.string('node_software').defaultTo('core-31.3');
+        table.boolean('node_limit_op_return').defaultTo(false);
+        table.boolean('node_legacy_min_fees').defaultTo(false);
+        table.boolean('node_reject_op_return').defaultTo(false);
+        table.boolean('node_reject_bare_multisig').defaultTo(false);
         table.timestamps(true, true);
       });
     }

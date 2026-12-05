@@ -280,6 +280,10 @@ class SettingsService {
         oldSettings.btcsig !== newSettings.btcsig ||
         oldSettings.startdiff !== newSettings.startdiff ||
         oldSettings.mindiff !== newSettings.mindiff ||
+        oldSettings.nodeLimitOpReturn !== newSettings.nodeLimitOpReturn ||
+        oldSettings.nodeLegacyMinFees !== newSettings.nodeLegacyMinFees ||
+        oldSettings.nodeRejectOpReturn !== newSettings.nodeRejectOpReturn ||
+        oldSettings.nodeRejectBareMultisig !== newSettings.nodeRejectBareMultisig ||
         (!isBitcoinSoftwareChanging && oldSettings.nodeSoftware !== newSettings.nodeSoftware)
       ) {
         await this.utils.auth.manageBitcoinConf(backendSettings, {
@@ -328,7 +332,11 @@ class SettingsService {
         'btcsig',
         'startdiff',
         'mindiff',
-        'node_software as nodeSoftware'
+        'node_software as nodeSoftware',
+        'node_limit_op_return as nodeLimitOpReturn',
+        'node_legacy_min_fees as nodeLegacyMinFees',
+        'node_reject_op_return as nodeRejectOpReturn',
+        'node_reject_bare_multisig as nodeRejectBareMultisig'
       ])
       .orderBy('created_at', 'desc')
       .orderBy('id', 'desc')
@@ -379,7 +387,11 @@ class SettingsService {
       'btcsig',
       'startdiff',
       'mindiff',
-      'node_software as nodeSoftware'
+      'node_software as nodeSoftware',
+      'node_limit_op_return as nodeLimitOpReturn',
+      'node_legacy_min_fees as nodeLegacyMinFees',
+      'node_reject_op_return as nodeRejectOpReturn',
+      'node_reject_bare_multisig as nodeRejectBareMultisig'
     );
 
     readQ.orderBy('created_at', 'desc');
@@ -435,7 +447,11 @@ class SettingsService {
       btcsig: 'btcsig',
       startdiff: 'startdiff',
       mindiff: 'mindiff',
-      nodeSoftware: 'node_software'
+      nodeSoftware: 'node_software',
+      nodeLimitOpReturn: 'node_limit_op_return',
+      nodeLegacyMinFees: 'node_legacy_min_fees',
+      nodeRejectOpReturn: 'node_reject_op_return',
+      nodeRejectBareMultisig: 'node_reject_bare_multisig'
     };
 
     // Get current settings directly from database (backend format)
@@ -470,7 +486,11 @@ class SettingsService {
         'btcsig',
         'startdiff',
         'mindiff',
-        'node_software'
+        'node_software',
+        'node_limit_op_return',
+        'node_legacy_min_fees',
+        'node_reject_op_return',
+        'node_reject_bare_multisig'
       ])
       .orderBy('created_at', 'desc')
       .orderBy('id', 'desc')
@@ -504,7 +524,11 @@ class SettingsService {
       btcsig: currentSettings?.btcsig,
       startdiff: currentSettings?.startdiff,
       mindiff: currentSettings?.mindiff,
-      nodeSoftware: currentSettings?.node_software // Keep backend format!
+      nodeSoftware: currentSettings?.node_software, // Keep backend format!
+      nodeLimitOpReturn: currentSettings?.node_limit_op_return,
+      nodeLegacyMinFees: currentSettings?.node_legacy_min_fees,
+      nodeRejectOpReturn: currentSettings?.node_reject_op_return,
+      nodeRejectBareMultisig: currentSettings?.node_reject_bare_multisig
     };
 
     // Update with new values

@@ -36,6 +36,19 @@ const configCkpoolFilePath = path.resolve(
   '../backend/ckpool/ckpool.conf'
 );
 
+// Mempool policy switches and the api.conf lines each one writes while on.
+// Fee rates are in BTC/kvB: 0.00001 is 1 sat/vB.
+const NODE_POLICY_LINES = {
+  nodeLimitOpReturn: ['datacarriersize=83'],
+  nodeLegacyMinFees: [
+    'minrelaytxfee=0.00001',
+    'incrementalrelayfee=0.00001',
+    'blockmintxfee=0.00001',
+  ],
+  nodeRejectOpReturn: ['datacarrier=0'],
+  nodeRejectBareMultisig: ['permitbaremultisig=0'],
+};
+
 // Helper function to execute commands with sudo only in production.
 //
 // Logs the program, never the command line: arguments are where secrets end up
@@ -580,7 +593,8 @@ module.exports.auth = {
       }
 
       // ===== BUILD api.conf =====
-      // Contains: rpcpassword, Tor settings, maxconnections, LAN access settings
+      // Contains: rpcpassword, Tor settings, maxconnections, LAN access settings,
+      // mempool policy
       // File is always created
       let apiConf = '# API managed Bitcoin configuration\n';
 
@@ -628,6 +642,16 @@ module.exports.auth = {
         apiConf += `rpcallowip=0.0.0.0/0\n`;
       }
 
+      // Mempool policy: a switch that is on also keeps its keys out of user.conf.
+      const policyKeys = [];
+      Object.entries(NODE_POLICY_LINES).forEach(([setting, lines]) => {
+        if (!settings[setting]) return;
+        lines.forEach((line) => {
+          apiConf += `${line}\n`;
+          policyKeys.push(line.split('=')[0]);
+        });
+      });
+
       // ===== BUILD user.conf =====
       // Contains: nodeUserConf (user custom configuration)
       // File is always created, even if empty (with default comment)
@@ -648,7 +672,8 @@ module.exports.auth = {
           'bind',
           'onlynet',
           'dnsseed',
-          'dns'
+          'dns',
+          ...policyKeys
         ];
 
         userConfLines.forEach((line) => {
