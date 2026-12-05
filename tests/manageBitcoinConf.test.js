@@ -111,7 +111,7 @@ describe('manageBitcoinConf', () => {
       expect(apiConf).toContain('maxconnections=128');
     });
 
-    it('should not include maxconnections when not provided', async () => {
+    it('should write maxconnections=64 when not provided', async () => {
       const settings = {
         nodeRpcPassword: 'test123'
       };
@@ -119,7 +119,19 @@ describe('manageBitcoinConf', () => {
       await utils.auth.manageBitcoinConf(settings);
 
       const apiConf = getWrittenContent('api.conf');
-      expect(apiConf).not.toContain('maxconnections');
+      expect(apiConf).toContain('maxconnections=64\n');
+    });
+
+    it('should write maxconnections=64 when the field is empty', async () => {
+      const settings = {
+        nodeRpcPassword: 'test123',
+        nodeMaxConnections: null
+      };
+
+      await utils.auth.manageBitcoinConf(settings);
+
+      const apiConf = getWrittenContent('api.conf');
+      expect(apiConf).toContain('maxconnections=64\n');
     });
 
     it('should include LAN access settings when enabled', async () => {
@@ -232,7 +244,7 @@ describe('manageBitcoinConf', () => {
       fs.access.mockResolvedValue();
       fs.readFile.mockImplementation((path) => {
         if (path.includes('api.conf')) {
-          return Promise.resolve('# API managed Bitcoin configuration\nrpcpassword=test123\n');
+          return Promise.resolve('# API managed Bitcoin configuration\nrpcpassword=test123\nmaxconnections=64\n');
         }
         return Promise.reject(Object.assign(new Error('File not found'), { code: 'ENOENT' }));
       });
@@ -348,7 +360,7 @@ describe('manageBitcoinConf', () => {
       const apiConf = getWrittenContent('api.conf');
       expect(apiConf).toContain('# API managed Bitcoin configuration');
       expect(apiConf).toContain('rpcpassword=simple_pass');
-      expect(apiConf).not.toContain('maxconnections');
+      expect(apiConf).toContain('maxconnections=64');
       expect(apiConf).not.toContain('rpcbind');
       expect(apiConf).not.toContain('proxy');
 

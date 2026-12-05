@@ -618,10 +618,9 @@ module.exports.auth = {
         }
       }
 
-      // Configure max connections
-      if (settings.nodeMaxConnections) {
-        apiConf += `maxconnections=${settings.nodeMaxConnections}\n`;
-      }
+      // bitcoind keeps the first maxconnections it reads, so the bitcoin.conf
+      // templates must not set one.
+      apiConf += `maxconnections=${settings.nodeMaxConnections || 64}\n`;
 
       // Configure LAN access
       if (settings.nodeAllowLan) {
