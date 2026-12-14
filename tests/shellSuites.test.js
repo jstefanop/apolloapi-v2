@@ -13,6 +13,7 @@ const suites = [
   'ckpool_scripts.test.sh',
   'nmcli_secret.test.sh',
   'node_chain.test.sh',
+  'detect_board.test.sh',
 ];
 
 describe.each(suites)('%s', (suite) => {

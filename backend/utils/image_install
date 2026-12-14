@@ -97,7 +97,7 @@ APOLLO_BOARD=$(. /etc/armbian-release 2>/dev/null; echo "${BOARD_NAME:-}")
 # Leave out libvips-dev: when it finds a system libvips 8.17.1 or newer, the
 # UI's sharp compiles itself from source instead of using its prebuilt binary,
 # and `next build` fails if that compile does.
-if ! install_system_packages tor sqlite3 htop net-tools iputils-ping zip unzip whois traceroute vim openssh-server curl git libssl-dev libxslt-dev libxml2-dev imagemagick libmagickwand-dev libreadline-dev zlib1g-dev libsqlite3-dev libpq-dev yasm libzmq3-dev build-essential libxslt1-dev python-dev-is-python3 sudo iptables network-manager screen ntp; then
+if ! install_system_packages tor sqlite3 htop net-tools iputils-ping zip unzip whois traceroute vim openssh-server curl git libssl-dev libxslt-dev libxml2-dev imagemagick libmagickwand-dev libreadline-dev zlib1g-dev libsqlite3-dev libpq-dev yasm libzmq3-dev build-essential libxslt1-dev python-dev-is-python3 sudo iptables network-manager screen ntp avahi-daemon i2c-tools; then
     echo -e "${RED} ---> Could not install the system packages; aborting${NC}" >&2
     exit 1
 fi
@@ -273,6 +273,9 @@ echo -e "${GREEN} ---> Project built using yarn${NC}"
 case "$APOLLO_BOARD" in
     "Apollo 3"|"Apollo 3 Standard")
         cp $APOLLO_DIR/docs/FutureBit-Apollo-III-Guide.pdf /home/futurebit/Desktop
+        ;;
+    "Solo Node")
+        cp $APOLLO_DIR/docs/FutureBit-Solo-Node-Guide.pdf /home/futurebit/Desktop
         ;;
     *)
         cp $APOLLO_DIR/docs/FutureBit-Apollo-II-Guide.pdf /home/futurebit/Desktop
