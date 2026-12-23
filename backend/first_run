@@ -51,3 +51,6 @@ fi
 # failed at every boot, and would silently skip anything added after this line.
 sed -i '$ d' /etc/rc.local
 sed -i "\$i [ -b \/dev\/nvme0n1p1 ] \&\& mount \/dev\/nvme0n1p1 \/media\/nvme || true" /etc/rc.local
+
+# Last: it reboots a unit it turns into a Solo Node.
+/opt/apolloapi/backend/utils/detect_board.sh

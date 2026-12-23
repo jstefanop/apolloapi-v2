@@ -111,7 +111,7 @@ describe('manageBitcoinConf', () => {
       expect(apiConf).toContain('maxconnections=128');
     });
 
-    it('should not include maxconnections when not provided', async () => {
+    it('should write maxconnections=64 when not provided', async () => {
       const settings = {
         nodeRpcPassword: 'test123'
       };
@@ -119,7 +119,19 @@ describe('manageBitcoinConf', () => {
       await utils.auth.manageBitcoinConf(settings);
 
       const apiConf = getWrittenContent('api.conf');
-      expect(apiConf).not.toContain('maxconnections');
+      expect(apiConf).toContain('maxconnections=64\n');
+    });
+
+    it('should write maxconnections=64 when the field is empty', async () => {
+      const settings = {
+        nodeRpcPassword: 'test123',
+        nodeMaxConnections: null
+      };
+
+      await utils.auth.manageBitcoinConf(settings);
+
+      const apiConf = getWrittenContent('api.conf');
+      expect(apiConf).toContain('maxconnections=64\n');
     });
 
     it('should include LAN access settings when enabled', async () => {
@@ -222,6 +234,69 @@ describe('manageBitcoinConf', () => {
     });
   });
 
+  describe('Mempool policy', () => {
+    const POLICY_KEYS = [
+      'datacarriersize',
+      'minrelaytxfee',
+      'incrementalrelayfee',
+      'blockmintxfee',
+      'datacarrier=',
+      'permitbaremultisig',
+    ];
+
+    it('should write no policy lines when every switch is off', async () => {
+      await utils.auth.manageBitcoinConf({ nodeRpcPassword: 'test123' });
+
+      const apiConf = getWrittenContent('api.conf');
+      POLICY_KEYS.forEach((key) => expect(apiConf).not.toContain(key));
+    });
+
+    it.each([
+      ['nodeLimitOpReturn', ['datacarriersize=83']],
+      ['nodeLegacyMinFees', ['minrelaytxfee=0.00001', 'incrementalrelayfee=0.00001', 'blockmintxfee=0.00001']],
+      ['nodeRejectOpReturn', ['datacarrier=0']],
+      ['nodeRejectBareMultisig', ['permitbaremultisig=0']],
+    ])('should write the lines for %s', async (setting, lines) => {
+      await utils.auth.manageBitcoinConf({ nodeRpcPassword: 'test123', [setting]: true });
+
+      const apiConf = getWrittenContent('api.conf');
+      lines.forEach((line) => expect(apiConf).toContain(`${line}\n`));
+    });
+
+    it('should accept the 0/1 values SQLite returns', async () => {
+      await utils.auth.manageBitcoinConf({ nodeRpcPassword: 'test123', nodeLimitOpReturn: 1, nodeRejectOpReturn: 0 });
+
+      const apiConf = getWrittenContent('api.conf');
+      expect(apiConf).toContain('datacarriersize=83\n');
+      expect(apiConf).not.toContain('datacarrier=0');
+    });
+
+    it('should drop the keys of a switch that is on from user.conf', async () => {
+      await utils.auth.manageBitcoinConf({
+        nodeRpcPassword: 'test123',
+        nodeLegacyMinFees: true,
+        nodeUserConf: 'addnode=1.2.3.4\nminrelaytxfee=0.000005\nblockmintxfee=0\ndatacarriersize=42',
+      });
+
+      const userConf = getWrittenContent('user.conf');
+      expect(userConf).toContain('addnode=1.2.3.4');
+      expect(userConf).not.toContain('minrelaytxfee');
+      expect(userConf).not.toContain('blockmintxfee');
+      expect(userConf).toContain('datacarriersize=42');
+    });
+
+    it('should keep the user.conf keys of a switch that is off', async () => {
+      await utils.auth.manageBitcoinConf({
+        nodeRpcPassword: 'test123',
+        nodeUserConf: 'datacarriersize=42\npermitbaremultisig=0',
+      });
+
+      const userConf = getWrittenContent('user.conf');
+      expect(userConf).toContain('datacarriersize=42');
+      expect(userConf).toContain('permitbaremultisig=0');
+    });
+  });
+
   describe('File Writing Behavior', () => {
     it('should not write api.conf if content has not changed', async () => {
       const settings = {
@@ -232,7 +307,7 @@ describe('manageBitcoinConf', () => {
       fs.access.mockResolvedValue();
       fs.readFile.mockImplementation((path) => {
         if (path.includes('api.conf')) {
-          return Promise.resolve('# API managed Bitcoin configuration\nrpcpassword=test123\n');
+          return Promise.resolve('# API managed Bitcoin configuration\nrpcpassword=test123\nmaxconnections=64\n');
         }
         return Promise.reject(Object.assign(new Error('File not found'), { code: 'ENOENT' }));
       });
@@ -348,7 +423,7 @@ describe('manageBitcoinConf', () => {
       const apiConf = getWrittenContent('api.conf');
       expect(apiConf).toContain('# API managed Bitcoin configuration');
       expect(apiConf).toContain('rpcpassword=simple_pass');
-      expect(apiConf).not.toContain('maxconnections');
+      expect(apiConf).toContain('maxconnections=64');
       expect(apiConf).not.toContain('rpcbind');
       expect(apiConf).not.toContain('proxy');
 

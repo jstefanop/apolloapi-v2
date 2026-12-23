@@ -41,7 +41,10 @@ describe('best share ever', () => {
     const best = await solo._recordBestShare({
       pool: { bestshare: 1000 },
       // ckpool's own persisted figure, reloaded from logs/users at startup.
-      users: [{ bestever: 9000 }, { bestever: 30 }],
+      users: [
+        { username: 'bc1qa', bestever: 9000 },
+        { username: 'bc1qb', bestever: 30 },
+      ],
     });
 
     expect(best.value).toBe(9000);
@@ -95,8 +98,8 @@ describe('best share ever', () => {
     expect((await readRow()).best_share).toBe(321);
   });
 
-  // The first reading after ckpool starts can be a figure it restored from
-  // disk, and dating that with today would be a lie.
+  // A figure read for the first time can be one ckpool restored from disk, and
+  // dating that with today would be a lie.
   it('leaves a record undated when ckpool has only just started', async () => {
     const best = await solo._recordBestShare({
       pool: { bestshare: 500, runtime: 3 },
@@ -107,29 +110,113 @@ describe('best share ever', () => {
     expect(best.at).toBeNull();
   });
 
-  // Past that window a rise cannot be a restore: we were watching.
-  it('dates the first record of a device that has been running a while', async () => {
+  it('leaves the first figure undated however long ckpool says it has run', async () => {
     const best = await solo._recordBestShare({
       pool: { bestshare: 500, runtime: 3600 },
       users: [],
     });
 
-    expect(best.at).not.toBeNull();
+    expect(best.value).toBe(500);
+    expect(best.at).toBeNull();
   });
 
-  // Already knowing a record is not evidence that the next one was watched. An
-  // upgraded device is seeded from a 30-day time series and can meet its own
-  // older, larger all-time record seconds after ckpool restores it.
-  it('does not date a larger record met just after a restart', async () => {
-    await solo._recordBestShare({ pool: { bestshare: 500, runtime: 4000 }, users: [] });
+  // The upgrade boot: the record was seeded from the 30-day time series, and
+  // until ckpool has a block template pool.status still holds the previous
+  // run's runtime, days of it, next to an older and larger bestever.
+  it('does not date an old bestever met on the first sample after an upgrade', async () => {
+    await knex('solo_best_share')
+      .where({ id: 1 })
+      .update({ best_share: 500, found_at: '2026-11-20T10:00:00.000Z' });
 
-    const best = await solo._recordBestShare({
-      pool: { bestshare: 9000, runtime: 2 },
-      users: [{ bestever: 9000 }],
+    const best = await makeSoloService(knex, {})._recordBestShare({
+      pool: { bestshare: 0, runtime: 400000 },
+      users: [{ username: 'bc1qa', bestever: 9000 }],
     });
 
     expect(best.value).toBe(9000);
     expect(best.at).toBeNull();
+  });
+
+  // Solo back on after more than a day: the reader skips the old user file
+  // until ckpool rewrites it, about a minute into the run, with its old bestever.
+  it('does not date a user first seen late in a run', async () => {
+    await solo._recordBestShare({ pool: { bestshare: 0, runtime: 30 }, users: [] });
+    await solo._recordBestShare({ pool: { bestshare: 200, runtime: 55 }, users: [] });
+
+    const best = await solo._recordBestShare({
+      pool: { bestshare: 200, runtime: 65 },
+      users: [{ username: 'bc1qa', bestever: 9000 }],
+    });
+
+    expect(best.value).toBe(9000);
+    expect(best.at).toBeNull();
+  });
+
+  it("dates a rise of the same user's bestever", async () => {
+    await solo._recordBestShare({ pool: { bestshare: 100 }, users: [{ username: 'bc1qa', bestever: 100 }] });
+
+    const best = await solo._recordBestShare({
+      pool: { bestshare: 100 },
+      users: [{ username: 'bc1qa', bestever: 9000 }],
+    });
+
+    expect(best.value).toBe(9000);
+    expect(best.at).not.toBeNull();
+  });
+
+  it('dates a rise of the pool figure', async () => {
+    await solo._recordBestShare({ pool: { bestshare: 100 }, users: [] });
+
+    const best = await solo._recordBestShare({ pool: { bestshare: 9000 }, users: [] });
+
+    expect(best.value).toBe(9000);
+    expect(best.at).not.toBeNull();
+  });
+
+  it('does not count another user as a rise', async () => {
+    await solo._recordBestShare({ pool: { bestshare: 0 }, users: [{ username: 'bc1qa', bestever: 100 }] });
+
+    const best = await solo._recordBestShare({
+      pool: { bestshare: 0 },
+      users: [
+        { username: 'bc1qa', bestever: 100 },
+        { username: 'bc1qb', bestever: 9000 },
+      ],
+    });
+
+    expect(best.value).toBe(9000);
+    expect(best.at).toBeNull();
+  });
+
+  // An unreadable pool.status comes back as {}; read as zero, the stale figure
+  // that follows would look like a rise.
+  it('does not take a failed read for a lower figure', async () => {
+    await solo._recordBestShare({ pool: {}, users: [] });
+
+    const best = await solo._recordBestShare({
+      pool: { bestshare: 9000, runtime: 400000 },
+      users: [],
+    });
+
+    expect(best.value).toBe(9000);
+    expect(best.at).toBeNull();
+  });
+
+  it('tags each user entry with the file it was read from', async () => {
+    const fsp = require('fs').promises;
+    const missing = () => Object.assign(new Error('missing'), { code: 'ENOENT' });
+    jest.spyOn(fsp, 'access').mockRejectedValue(missing());
+    jest.spyOn(fsp, 'stat').mockResolvedValue({ isDirectory: () => true, mtimeMs: Date.now() });
+    jest.spyOn(fsp, 'readdir').mockResolvedValue(['bc1qexample']);
+    jest.spyOn(fsp, 'readFile').mockImplementation(async (file) => {
+      if (file.endsWith('/users/bc1qexample')) return '{\n "bestshare": 0.0,\n "bestever": 9000\n}';
+      throw missing();
+    });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { users } = await solo._getCkpoolStats();
+
+    expect(users).toEqual([{ bestshare: 0, bestever: 9000, username: 'bc1qexample' }]);
   });
 
   it('says nothing and logs nothing without a database', async () => {

@@ -1,10 +1,7 @@
 const { exec } = require('child_process');
-
-// How long after ckpool starts a figure may still be one it restored from disk
-// rather than one it just found.
-const RESTORE_WINDOW_SECONDS = 60;
 const { GraphQLError } = require('graphql');
 const transition = require('./transition');
+const blockFound = require('./blockFound');
 const fs = require('fs').promises;
 const path = require('path');
 
@@ -20,6 +17,8 @@ class SoloService {
     // does not beat the record — costs a comparison and no query, on a method
     // the scheduler calls every five seconds.
     this._bestShareEver = null;
+    // The last best-share figure read from each source, by this process.
+    this._lastSeen = new Map();
   }
 
   // The best share the device has ever found. ckpool's own figures cannot
@@ -54,34 +53,42 @@ class SoloService {
     // failure every five seconds, for ever.
     if (!this.knex) return best;
 
-    const fromPool = Number(ckpoolData?.pool?.bestshare) || 0;
-    // A user entry carries ckpool's own persisted best, which survives its
-    // restarts — it covers the window where the pool figure is back at zero but
-    // the device has already found something.
-    const fromUsers = (ckpoolData?.users || []).reduce(
-      (max, user) => Math.max(max, Number(user?.bestever) || 0),
-      0
-    );
-    const candidate = Math.max(fromPool, fromUsers);
+    // The pool figure is the current run's best. A user entry carries ckpool's
+    // own persisted best, which survives its restarts — it covers the window
+    // where the pool figure is back at zero but the device has already found
+    // something. Only figures that were read count: a failed read is not a zero.
+    const sources = [];
+    if (ckpoolData?.pool?.bestshare != null) {
+      sources.push(['pool', Number(ckpoolData.pool.bestshare) || 0]);
+    }
+    for (const user of ckpoolData?.users || []) {
+      if (user?.bestever != null) sources.push([`user:${user.username}`, Number(user.bestever) || 0]);
+    }
+
+    // A date only when we watched the record being set: the source carrying it
+    // was lower in an earlier sample of this process. A figure seen for the
+    // first time can be one restored from disk, however long ckpool says it has
+    // run — pool.status keeps the previous run's runtime until ckpool has a
+    // block template, and a user file returns with its old bestever when solo
+    // comes back on — so it raises the record undated. Each source is compared
+    // with itself: a user missing from earlier samples has not risen.
+    let candidate = 0;
+    let observed = false;
+    for (const [key, value] of sources) {
+      const previous = this._lastSeen.get(key);
+      this._lastSeen.set(key, value);
+      const rose = previous !== undefined && value > previous;
+      if (value > candidate) {
+        candidate = value;
+        observed = rose;
+      } else if (value === candidate && rose) {
+        observed = true;
+      }
+    }
 
     if (!(candidate > best.value)) return best;
 
-    // A date only when we watched the record being set, and ckpool's own
-    // runtime is the only thing that can tell us.
-    //
-    // Everything else lies at the wrong moment. A restart restores the figure
-    // from logs/users into *both* the pool status and the user file, so neither
-    // source betrays it; and "we already knew a record, so this rise is new" is
-    // wrong precisely when it matters — an upgraded device seeded from the
-    // 30-day time series meets its older, larger all-time record two seconds
-    // after ckpool starts, and would stamp it with today.
-    //
-    // Past the first minute of runtime a rise cannot be a restore: it happened
-    // while we were watching. Before that we say nothing rather than guess. The
-    // cost is a genuine record found in ckpool's first minute going undated.
-    const runtime = Number(ckpoolData?.pool?.runtime) || 0;
-    const at =
-      runtime > RESTORE_WINDOW_SECONDS ? new Date().toISOString() : null;
+    const at = observed ? new Date().toISOString() : null;
 
     try {
       // One statement, and conditional on what is stored rather than on what
@@ -193,6 +200,24 @@ class SoloService {
     } catch (error) {
       throw this._asFailure('restart', error);
     }
+  }
+
+  // Dismiss the block-found banner. After a solved block ckpool counts no new
+  // best share until it is restarted, so a running pool is restarted too.
+  async resetBlockFound() {
+    try {
+      await blockFound.clear();
+    } catch (error) {
+      throw new GraphQLError(`Failed to reset block found flag: ${error.message}`);
+    }
+
+    const status = await this.getStatus();
+    if (status !== 'active' && status !== 'running') return;
+    // Not awaited: the banner is gone from the page once the pool goes down, and
+    // the service status already reports how the restart went.
+    this.restart().catch((error) => {
+      console.error('Error restarting solo after a block:', error.message);
+    });
   }
 
   // Ask systemd for a transition. Written to service_status first and published
@@ -347,43 +372,8 @@ class SoloService {
         '../../backend/ckpool/logs/users/'
       );
 
-      // Check for block found in ckpool log
-      const ckpoolLogFile = path.resolve(
-        __dirname,
-        '../../backend/ckpool/logs/ckpool.log'
-      );
-
-      const blockFoundFlagFile = path.resolve(
-        __dirname,
-        '../../backend/ckpool/logs/BLOCKFOUND.log'
-      );
-
-      let blockFound = false;
       let poolData = {};
       let usersData = [];
-
-      // Check if block found flag exists
-      try {
-        await fs.access(blockFoundFlagFile, fs.constants.F_OK);
-        blockFound = true;
-      } catch (err) {
-        // Flag file doesn't exist, check log for "BLOCK ACCEPTED"
-        if (err.code === 'ENOENT') {
-          try {
-            const logContent = await fs.readFile(ckpoolLogFile, 'utf8');
-            if (logContent.includes('BLOCK ACCEPTED')) {
-              // Block found! Create the flag file
-              await fs.writeFile(
-                blockFoundFlagFile,
-                new Date().toISOString()
-              );
-              blockFound = true;
-            }
-          } catch (logErr) {
-            console.error('Error reading solo log:', logErr.message);
-          }
-        }
-      }
 
       // Parse pool stats file
       try {
@@ -439,7 +429,8 @@ class SoloService {
                 return null;
               }
 
-              return JSON.parse(cleanedData);
+              // ckpool names the file after the user; _recordBestShare tells users apart by it.
+              return { ...JSON.parse(cleanedData), username: filename };
             } catch (fileError) {
               console.log(`Error processing solo file ${filename}: ${fileError.message}`);
               return null;
@@ -457,7 +448,7 @@ class SoloService {
       return {
         pool: poolData,
         users: usersData,
-        blockFound: blockFound,
+        blockFound: await blockFound.check(),
       };
     } catch (error) {
       console.error('Error in _getCkpoolStats:', error);

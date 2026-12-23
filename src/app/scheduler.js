@@ -190,8 +190,12 @@ async function fetchStatistics() {
       }
     );
 
-    totals.temperature = _.meanBy(boards, 'temperature');
-    totals.fanRpm = _.meanBy(boards, 'fanRpm');
+    // With USB boards on an Apollo III the averages describe the internal miner
+    // alone, as on the miner page.
+    const internalBoards = boards.filter((board, i) => stats[i].version === 'v3');
+    const averagedBoards = internalBoards.length ? internalBoards : boards;
+    totals.temperature = _.meanBy(averagedBoards, 'temperature');
+    totals.fanRpm = _.meanBy(averagedBoards, 'fanRpm');
     boards.push(totals);
 
     // Insert data into DB in a transaction

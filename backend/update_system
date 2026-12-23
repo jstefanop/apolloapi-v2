@@ -85,13 +85,13 @@ touch $APOLLO_DIR/backend/node/user.conf
 # Get node_software from database
 NODE_SOFTWARE=$(db "SELECT node_software FROM settings ORDER BY created_at DESC, id DESC LIMIT 1")
 if [ -z "$NODE_SOFTWARE" ]; then
-  NODE_SOFTWARE="core-28.1"
+  NODE_SOFTWARE="core-31.3"
 fi
 
 # Validate and set default if invalid
-if [[ "$NODE_SOFTWARE" != "core-25.1" && "$NODE_SOFTWARE" != "core-28.1" && "$NODE_SOFTWARE" != "core-29.2" && "$NODE_SOFTWARE" != "core-31.0" && "$NODE_SOFTWARE" != "knots-29.2" && "$NODE_SOFTWARE" != "knots-29.3" ]]; then
-  echo -e "${YELLOW} ---> Invalid node_software value: $NODE_SOFTWARE, defaulting to core-28.1${NC}"
-  NODE_SOFTWARE="core-28.1"
+if [[ "$NODE_SOFTWARE" != "core-30.5" && "$NODE_SOFTWARE" != "core-31.3" && "$NODE_SOFTWARE" != "core-32.1" ]]; then
+  echo -e "${YELLOW} ---> Invalid node_software value: $NODE_SOFTWARE, defaulting to core-31.3${NC}"
+  NODE_SOFTWARE="core-31.3"
 fi
 
 # Copy the correct bitcoind binary based on node_software

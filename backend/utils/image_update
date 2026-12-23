@@ -128,7 +128,7 @@ copy_or_fail $APOLLO_DIR/backend/apollo-miner/bin/$arch/apollo-helper $APOLLO_DI
 echo -e "${YELLOW} ---> Installing Bitcoin node${NC}"
 
 # Current Default Core
-NODE_SOFTWARE="core-28.1"
+NODE_SOFTWARE="core-31.3"
 
 
 # Copy the correct bitcoind binary based on node_software

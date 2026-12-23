@@ -235,6 +235,7 @@ describe('stat file parsing tolerates a miner that has just restarted', () => {
     fs.promises.readdir.mockResolvedValueOnce([]);
     fs.promises.access.mockResolvedValueOnce(undefined);
     fs.promises.readFile.mockResolvedValueOnce(Buffer.from(JSON.stringify(PARTIAL)));
+    fs.promises.stat.mockResolvedValueOnce({ mtimeMs: Date.now() });
 
     const minerService = require('../src/services/miner')(knex, {});
     const stats = await minerService._getMinerStats({}, []);
@@ -248,6 +249,22 @@ describe('stat file parsing tolerates a miner that has just restarted', () => {
     expect(board.fans.int_0.rpm).toEqual([null]);
     // Nothing left that GraphQL would refuse to coerce.
     expect(JSON.stringify(board)).not.toContain('""');
+  });
+
+  // The UI calls a board dead once its date is a minute old. After a timezone
+  // change the miner writes the new local time while the API still reads it in
+  // the old zone.
+  it('dates a board by when its file was written, not by the local time inside it', async () => {
+    const written = Date.now() - 2000;
+    fs.promises.readdir.mockResolvedValueOnce([]);
+    fs.promises.access.mockResolvedValueOnce(undefined);
+    fs.promises.readFile.mockResolvedValueOnce(Buffer.from(JSON.stringify(PARTIAL)));
+    fs.promises.stat.mockResolvedValueOnce({ mtimeMs: written });
+
+    const minerService = require('../src/services/miner')(knex, {});
+    const [board] = await minerService._getMinerStats({}, []);
+
+    expect(Math.abs(new Date(board.date).getTime() - written)).toBeLessThan(1000);
   });
 });
 

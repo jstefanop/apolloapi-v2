@@ -202,7 +202,6 @@ module.exports = gql`
   type MinerStatsCkpool {
     pool: MinerStatsCkpoolPool
     users: [MinerStatsCkpoolUsers]
-    blockFound: Boolean
   }
 
   type MinerStatsCkpoolPool {

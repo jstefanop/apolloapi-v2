@@ -4,7 +4,7 @@ const { readFileSync } = require('fs');
 // Locale files live in the UI submodule; the backend test just reads them so we
 // don't need a separate UI test runner to guard translation key parity.
 const LOCALES_DIR = path.join(__dirname, '..', 'apolloui-v2', 'src', 'locales');
-const LANGS = ['en', 'it', 'de', 'es'];
+const LANGS = require('../apolloui-v2/next.config').i18n.locales;
 
 const flatten = (obj, prefix = '') =>
   Object.entries(obj).reduce((acc, [k, v]) => {

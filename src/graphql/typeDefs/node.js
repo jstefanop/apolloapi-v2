@@ -77,6 +77,7 @@ module.exports = gql`
   }
 
   type BlockchainInfo {
+    chain: String
     blocks: Int
     blockTime: Int
     headers: Int

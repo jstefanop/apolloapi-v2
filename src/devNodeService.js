@@ -52,8 +52,8 @@ const handlers = {
   getconnectioncount: () => 60,
   getmininginfo: () => ({ blocks: TIP, difficulty: 110000000000000, networkhashps: 6.5e20 }),
   getnetworkinfo: () => ({
-    version: 280100,
-    subversion: '/Satoshi:28.1.0/',
+    version: 310300,
+    subversion: '/Satoshi:31.3.0/',
     connections: 60,
     connections_in: 52,
     connections_out: 8,
@@ -63,7 +63,7 @@ const handlers = {
     Array.from({ length: 8 }, (_, i) => ({
       id: i,
       addr: `203.0.113.${10 + i}:8333`,
-      subver: '/Satoshi:28.1.0/',
+      subver: '/Satoshi:31.3.0/',
       inbound: i % 3 !== 0,
       startingheight: TIP,
     })),

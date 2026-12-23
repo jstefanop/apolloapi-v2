@@ -350,9 +350,9 @@ describe('Settings API', () => {
     });
 
     it('still switches bitcoin software when nodeSoftware actually changes', async () => {
-      await settings.update({ nodeSoftware: 'core_29_2' }); // seed default is core-28.1
+      await settings.update({ nodeSoftware: 'core_32_1' }); // seed default is core-31.3
 
-      expect(utils.auth.switchBitcoinSoftware).toHaveBeenCalledWith('core-29.2');
+      expect(utils.auth.switchBitcoinSoftware).toHaveBeenCalledWith('core-32.1');
     });
   });
 });

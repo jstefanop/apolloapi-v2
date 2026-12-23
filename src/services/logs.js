@@ -7,6 +7,17 @@ const { GraphQLError } = require('graphql');
 // Convert exec to use promises
 const execPromise = util.promisify(exec);
 
+// bitcoind keeps a test chain's debug.log in a subfolder of its datadir. The
+// path goes into a shell command, so only a plain chain name is taken.
+const nodeLogPath = async () => {
+  const chain = await fs
+    .readFile(path.resolve(__dirname, '../../backend/node/chain'), 'utf8')
+    .then((text) => text.trim(), () => '');
+  return /^[a-z0-9]+$/.test(chain)
+    ? `/media/nvme/Bitcoin/${chain}/debug.log`
+    : '/media/nvme/Bitcoin/debug.log';
+};
+
 class LogsService {
   constructor(knex) {
     this.knex = knex;
@@ -114,7 +125,7 @@ class LogsService {
           }
           break;
         case 'NODE':
-          logPath = '/media/nvme/Bitcoin/debug.log';
+          logPath = await nodeLogPath();
           break;
         case 'SYSLOG':
           logPath = '/var/log/syslog';
@@ -193,3 +204,4 @@ class LogsService {
 }
 
 module.exports = (knex) => new LogsService(knex);
+module.exports.nodeLogPath = nodeLogPath;

@@ -21,7 +21,11 @@ const runMigrations = async () => {
         'btcsig',
         'startdiff',
         'mindiff',
-        'node_software as nodeSoftware'
+        'node_software as nodeSoftware',
+        'node_limit_op_return as nodeLimitOpReturn',
+        'node_legacy_min_fees as nodeLegacyMinFees',
+        'node_reject_op_return as nodeRejectOpReturn',
+        'node_reject_bare_multisig as nodeRejectBareMultisig'
       ])
       .orderBy('created_at', 'desc')
       .orderBy('id', 'desc')
