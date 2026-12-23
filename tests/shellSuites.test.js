@@ -15,6 +15,7 @@ const suites = [
   'node_chain.test.sh',
   'detect_board.test.sh',
   'miner_settings.test.sh',
+  'image_install.test.sh',
 ];
 
 describe.each(suites)('%s', (suite) => {
