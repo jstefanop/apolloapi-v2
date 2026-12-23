@@ -372,11 +372,10 @@ class MinerService {
       received.fans = _.mapKeys(received.fans, (value, name) => `int_${name}`);
       received.slots = _.mapKeys(received.slots, (value, name) => `int_${name}`);
 
-      let offset = new Date().getTimezoneOffset();
-      offset *= -1;
-      received.date = moment(`${received.date}`, 'YYYY-MM-DD HH:mm:ss')
-        .utcOffset(offset)
-        .format();
+      // The file's own date is local time with no zone, and this process keeps
+      // the zone it started in when the device's timezone changes.
+      const { mtimeMs } = await fs.stat(filePath);
+      received.date = moment(mtimeMs).format();
 
       return received;
     } catch (fileError) {
