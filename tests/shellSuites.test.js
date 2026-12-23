@@ -16,6 +16,7 @@ const suites = [
   'detect_board.test.sh',
   'miner_settings.test.sh',
   'image_install.test.sh',
+  'update_system.test.sh',
 ];
 
 describe.each(suites)('%s', (suite) => {

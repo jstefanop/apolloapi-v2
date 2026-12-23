@@ -91,5 +91,11 @@ echo "20" > "$TMPFILE"
 
 echo -e "${YELLOW} ---> Running update_system script${NC}"
 
-bash "$APOLLO_DIR/backend/update_system" \
-    || fail_update "update_system exited with an error"
+if ! bash "$APOLLO_DIR/backend/update_system"; then
+    # -10 means it stopped before touching anything outside the repositories.
+    if [ "$(cat "$TMPFILE" 2>/dev/null)" = "-10" ]; then
+        rollback_repositories \
+            || echo -e "${RED}WARNING: repository rollback was incomplete${NC}" >&2
+    fi
+    fail_update "update_system exited with an error"
+fi
