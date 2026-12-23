@@ -53,7 +53,7 @@ module.exports = {
 
     resetBlockFoundFlag: async (_, __, { services }) => {
       try {
-        await services.miner.resetBlockFoundFlag();
+        await services.solo.resetBlockFound();
         return { error: null };
       } catch (error) {
         return { error: { message: error.message } };

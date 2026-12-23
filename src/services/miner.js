@@ -201,30 +201,6 @@ class MinerService {
     }
   }
 
-  // Reset the block found flag
-  async resetBlockFoundFlag() {
-    try {
-      const blockFoundFlagFile = path.resolve(
-        __dirname,
-        '../../backend/ckpool/logs/BLOCKFOUND.log'
-      );
-
-      try {
-        // Check if file exists before attempting to delete it
-        await fs.access(blockFoundFlagFile, fs.constants.F_OK);
-        await fs.unlink(blockFoundFlagFile);
-        console.log('Block found flag reset successfully');
-      } catch (err) {
-        if (err.code !== 'ENOENT') {
-          // Only throw if error is not "file not found"
-          throw err;
-        }
-      }
-    } catch (error) {
-      throw new GraphQLError(`Failed to reset block found flag: ${error.message}`);
-    }
-  }
-
   // Helper method to check if miner is online
   async _isMinerOnline(dbStatus) {
     try {
@@ -484,7 +460,6 @@ class MinerService {
       (async () => {
         // Get ckpool data
         let ckpoolData = null;
-        let blockFound = false;
 
         try {
           if (settings?.nodeEnableSoloMining) {
@@ -497,42 +472,6 @@ class MinerService {
               __dirname,
               '../../backend/ckpool/logs/users/'
             );
-
-            // Check for block found in ckpool log
-            const ckpoolLogFile = path.resolve(
-              __dirname,
-              '../../backend/ckpool/logs/ckpool.log'
-            );
-
-            const blockFoundFlagFile = path.resolve(
-              __dirname,
-              '../../backend/ckpool/logs/BLOCKFOUND.log'
-            );
-
-            try {
-              // Check if block found flag exists
-              await fs.access(blockFoundFlagFile, fs.constants.F_OK);
-              blockFound = true;
-            } catch (err) {
-              // Flag file doesn't exist, check log for "BLOCK ACCEPTED"
-              if (err.code === 'ENOENT') {
-                try {
-                  const logContent = await fs.readFile(ckpoolLogFile, 'utf8');
-                  if (logContent.includes('BLOCK ACCEPTED')) {
-                    // Block found! Create the flag file
-                    await fs.writeFile(
-                      blockFoundFlagFile,
-                      new Date().toISOString()
-                    );
-                    blockFound = true;
-                  }
-                } catch (logErr) {
-                  console.error('Error reading ckpool log:', logErr.message);
-                }
-              } else {
-                throw err;
-              }
-            }
 
             try {
               // Check if the directory exists
@@ -617,7 +556,6 @@ class MinerService {
             ckpoolData = {
               pool: poolData,
               users: usersData,
-              blockFound: blockFound,
             };
           }
 

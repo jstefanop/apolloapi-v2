@@ -1,6 +1,7 @@
 const { exec } = require('child_process');
 const { GraphQLError } = require('graphql');
 const transition = require('./transition');
+const blockFound = require('./blockFound');
 const fs = require('fs').promises;
 const path = require('path');
 
@@ -201,6 +202,24 @@ class SoloService {
     }
   }
 
+  // Dismiss the block-found banner. After a solved block ckpool counts no new
+  // best share until it is restarted, so a running pool is restarted too.
+  async resetBlockFound() {
+    try {
+      await blockFound.clear();
+    } catch (error) {
+      throw new GraphQLError(`Failed to reset block found flag: ${error.message}`);
+    }
+
+    const status = await this.getStatus();
+    if (status !== 'active' && status !== 'running') return;
+    // Not awaited: the banner is gone from the page once the pool goes down, and
+    // the service status already reports how the restart went.
+    this.restart().catch((error) => {
+      console.error('Error restarting solo after a block:', error.message);
+    });
+  }
+
   // Ask systemd for a transition. Written to service_status first and published
   // once accepted; put back if refused (see transition.js).
   async _requestSystemd(requested, command) {
@@ -353,43 +372,8 @@ class SoloService {
         '../../backend/ckpool/logs/users/'
       );
 
-      // Check for block found in ckpool log
-      const ckpoolLogFile = path.resolve(
-        __dirname,
-        '../../backend/ckpool/logs/ckpool.log'
-      );
-
-      const blockFoundFlagFile = path.resolve(
-        __dirname,
-        '../../backend/ckpool/logs/BLOCKFOUND.log'
-      );
-
-      let blockFound = false;
       let poolData = {};
       let usersData = [];
-
-      // Check if block found flag exists
-      try {
-        await fs.access(blockFoundFlagFile, fs.constants.F_OK);
-        blockFound = true;
-      } catch (err) {
-        // Flag file doesn't exist, check log for "BLOCK ACCEPTED"
-        if (err.code === 'ENOENT') {
-          try {
-            const logContent = await fs.readFile(ckpoolLogFile, 'utf8');
-            if (logContent.includes('BLOCK ACCEPTED')) {
-              // Block found! Create the flag file
-              await fs.writeFile(
-                blockFoundFlagFile,
-                new Date().toISOString()
-              );
-              blockFound = true;
-            }
-          } catch (logErr) {
-            console.error('Error reading solo log:', logErr.message);
-          }
-        }
-      }
 
       // Parse pool stats file
       try {
@@ -464,7 +448,7 @@ class SoloService {
       return {
         pool: poolData,
         users: usersData,
-        blockFound: blockFound,
+        blockFound: await blockFound.check(),
       };
     } catch (error) {
       console.error('Error in _getCkpoolStats:', error);
