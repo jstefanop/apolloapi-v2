@@ -20,6 +20,10 @@ load_settings()
 {
     settings=""
     [[ -r miner_config ]] && settings=$(<miner_config)
+    # A miner_config written by 2.1.2 keeps the power mode in its own file.
+    if [[ -n "$settings" && "$settings" != *" -powermode "* && -r mode ]]; then
+        settings+=" -powermode $(<mode)"
+    fi
 }
 
 start_hashboards()

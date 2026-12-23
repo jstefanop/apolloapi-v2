@@ -14,6 +14,7 @@ const suites = [
   'nmcli_secret.test.sh',
   'node_chain.test.sh',
   'detect_board.test.sh',
+  'miner_settings.test.sh',
 ];
 
 describe.each(suites)('%s', (suite) => {
