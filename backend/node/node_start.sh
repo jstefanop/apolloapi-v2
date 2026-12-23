@@ -113,11 +113,11 @@ if [ -s "$CHAIN_FILE" ]; then
     esac
 fi
 
-# Determine sync state (default unsynced)
+# Determine sync state (default unsynced). Nothing restarts the node when its
+# first sync ends, so an IBD config must also be fit for solo mining.
 synced=1
 if [ -n "$CHAIN" ]; then
-    # The IBD configs are for mainnet: blocksonly leaves templates empty, no ZMQ,
-    # and nothing restarts the node onto the synced config after a sync.
+    # The IBD configs are sized for a mainnet sync.
     synced=0
     log "Chain=$CHAIN -> skipping the sync check"
 elif [ -x "$CHECK_SYNC" ]; then
