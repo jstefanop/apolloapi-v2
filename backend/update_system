@@ -50,7 +50,8 @@ echo -e "${YELLOW} ---> Updating UI modules${NC}"
 
 cd $APOLLO_DIR/apolloui-v2 || fail "cannot enter $APOLLO_DIR/apolloui-v2"
 
-yarn --ignore-engines || fail "could not install the UI modules"
+# npm only fetches and writes the packages that changed. Yarn rewrites them all.
+npm install --no-audit --no-fund || fail "could not install the UI modules"
 
 echo "50" > $TMPFILE
 
@@ -71,6 +72,7 @@ if [ -d .next-new ]; then
 fi
 
 yarn cache clean
+npm cache clean --force
 
 echo "70" > $TMPFILE
 

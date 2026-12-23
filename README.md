@@ -58,7 +58,7 @@ These installers perform the full device setup:
 - Install NVM, Node `21.6.2`, and Yarn.
 - Create `.env` files for the API and UI.
 - Run `yarn` for the API.
-- Run `yarn install` and `yarn build` for the UI on-device.
+- Run `npm install` and `yarn build` for the UI on-device. The UI's lock file is npm's, so don't install its packages with `yarn`.
 - Install bundled miner, node, and ckpool binaries for the device architecture.
 - Copy `systemd` unit files into `/etc/systemd/system`.
 

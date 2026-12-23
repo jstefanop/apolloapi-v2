@@ -45,10 +45,16 @@ for c in systemctl chown sleep reboot install; do
     printf '#!/bin/bash\necho "%s $*" >> "$LOG"\n' "$c" > "$bin/$c"
 done
 printf '#!/bin/bash\ncase "$*" in *max_connections*) echo 64 ;; esac\n' > "$bin/sqlite3"
-# yarn, "yarn build" and the folder it runs in name the step to break.
+# The command and the folder it runs in name the step to break.
+cat > "$bin/npm" <<'STUB'
+#!/bin/bash
+step="npm-$(basename "$PWD")-$1"
+echo "$step" >> "$LOG"
+[ "${BREAK:-}" = "$step" ] && exit 1
+exit 0
+STUB
 cat > "$bin/yarn" <<'STUB'
 #!/bin/bash
-[ "$1" = "--ignore-engines" ] && shift
 step="yarn-$(basename "$PWD")${1:+-$1}"
 echo "$step" >> "$LOG"
 if [ "$1" = build ]; then
@@ -102,7 +108,7 @@ for script in update_system update; do
     check "$script: old page there during the build" "old page during build: old" "$(grep '^old page' "$LOG")"
     check "$script: code kept" "0" "$restored"
 
-    for step in yarn-apolloapi yarn-apolloui-v2 yarn-apolloui-v2-build; do
+    for step in yarn-apolloapi npm-apolloui-v2-install yarn-apolloui-v2-build; do
         export BREAK="$step"; run "$script"; unset BREAK
         check "$script, $step fails: reports it" "1 -10" "$rc $progress"
         check "$script, $step fails: old page kept" "old " "$page $left"

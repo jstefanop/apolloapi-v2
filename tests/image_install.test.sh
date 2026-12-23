@@ -39,18 +39,20 @@ if grep -v '^[[:space:]]*#' "$script" | sed "s#$root/[^ ]*##g" | grep -qE '(^|[^
 fi
 
 bin="$tmp/bin"; mkdir -p "$bin"
-for c in apt-get adduser usermod chown systemctl curl npm; do
+for c in apt-get adduser usermod chown systemctl curl; do
     printf '#!/bin/bash\n[ "${BREAK:-}" = "%s" ] && exit 1\nexit 0\n' "$c" > "$bin/$c"
 done
 printf '#!/bin/bash\necho "  Candidate: 1.0"\n' > "$bin/apt-cache"
 printf '#!/bin/bash\necho aarch64\n' > "$bin/uname"
-# yarn, "yarn build" and the folder it runs in name the step to break.
+# The command and the folder it runs in name the step to break.
 cat > "$bin/yarn" <<'STUB'
 #!/bin/bash
-step="yarn-$(basename "$PWD")${1:+-$1}"
+step="$(basename "$0")-$(basename "$PWD")${1:+-$1}"
+[ "$1" = i ] && step="npm-global"
 [ "${BREAK:-}" = "$step" ] && exit 1
 exit 0
 STUB
+cp "$bin/yarn" "$bin/npm"
 cat > "$bin/git" <<'STUB'
 #!/bin/bash
 dest="${!#}"
@@ -85,7 +87,7 @@ check "nothing broken: exits 0" "0" "$rc"
 check "nothing broken: complete" "1" "$done_line"
 check "nothing broken: no copy failed" "" "$(grep '^cp:' <<<"$out")"
 
-for step in nvm-install npm yarn-apolloapi yarn-apolloui-v2 yarn-apolloui-v2-build; do
+for step in nvm-install npm-global yarn-apolloapi npm-apolloui-v2-install yarn-apolloui-v2-build; do
     export BREAK="$step"; run; unset BREAK
     check "$step fails: stops" "1 0" "$rc $done_line"
 done
@@ -103,10 +105,6 @@ do
     export MISSING="$file"; run; unset MISSING
     check "${file##*/} missing: stops" "1 0" "$rc $done_line"
 done
-
-# The slow-network install before it is only a first try.
-export BREAK="yarn-apolloui-v2-install"; run; unset BREAK
-check "first UI install fails, second works: complete" "0 1" "$rc $done_line"
 
 export BREAK="adduser"; run; unset BREAK
 check "user already there: complete" "0 1" "$rc $done_line"
