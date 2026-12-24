@@ -48,9 +48,14 @@ printf '#!/bin/bash\ncase "$*" in *max_connections*) echo 64 ;; esac\n' > "$bin/
 # The command and the folder it runs in name the step to break.
 cat > "$bin/npm" <<'STUB'
 #!/bin/bash
-step="npm-$(basename "$PWD")-$1"
-echo "$step" >> "$LOG"
-[ "${BREAK:-}" = "$step" ] && exit 1
+[ "$1" = install ] || exit 0
+echo "npm-install" >> "$LOG"
+[ -f package.json ] && [ -f package-lock.json ] && [ -f .npmrc ] || exit 1
+# Like npm: what it replaces is gone before a download can fail.
+rm -rf node_modules/next; mkdir -p node_modules/next
+echo new > node_modules/.package-lock.json
+[ "${BREAK:-}" = npm-install ] && exit 1
+echo new > node_modules/next/version
 exit 0
 STUB
 cat > "$bin/yarn" <<'STUB'
@@ -90,10 +95,17 @@ run() {
     cp "$tmp/update_system" "$api/backend/"
     printf 'nvm() { :; }\n' > "$root/usr/local/nvm/nvm.sh"
     echo old > "$ui/.next/page"
+    if [ -z "${NO_MODULES:-}" ]; then
+        mkdir -p "$ui/node_modules/next"
+        echo old | tee "$ui/node_modules/.package-lock.json" > "$ui/node_modules/next/version"
+    fi
+    touch "$ui/package.json" "$ui/package-lock.json" "$ui/.npmrc"
+    [ -n "${CUT_OFF:-}" ] && mkdir -p "$ui/.modules-new/node_modules/next" "$ui/.modules-old/next"
     : > "$LOG"
     PATH="$bin:$PATH" bash "$tmp/$1" > "$tmp/out" 2>&1; rc=$?
     page="$(cat "$ui/.next/page" 2>/dev/null)"
-    left="$([ -e "$ui/.next-new" ] && echo leftover)"
+    left="$(ls -d "$ui/.next-new" "$ui/.modules-new" "$ui/.modules-old" 2>/dev/null)"
+    modules="$(cat "$ui/node_modules/next/version" "$ui/node_modules/.package-lock.json" 2>/dev/null | tr '\n' ' ')"
     touched="$(grep -cE '^(install|systemctl|reboot)' "$LOG")"
     rebooted="$(grep -c '^reboot' "$LOG")"
     restored="$(grep -c '^restore' "$LOG")"
@@ -104,18 +116,26 @@ for script in update_system update; do
     run "$script"
     check "$script: succeeds and reboots" "0 1" "$rc $rebooted"
     check "$script: new page in place" "new " "$page $left"
+    check "$script: new packages in place" "new new " "$modules"
     check "$script: build cache not kept" "" "$(ls -d "$ui/.next/cache" 2>/dev/null)"
     check "$script: old page there during the build" "old page during build: old" "$(grep '^old page' "$LOG")"
     check "$script: code kept" "0" "$restored"
 
-    for step in yarn-apolloapi npm-apolloui-v2-install yarn-apolloui-v2-build; do
+    for step in yarn-apolloapi npm-install yarn-apolloui-v2-build; do
         export BREAK="$step"; run "$script"; unset BREAK
         check "$script, $step fails: reports it" "1 -10" "$rc $progress"
         check "$script, $step fails: old page kept" "old " "$page $left"
+        check "$script, $step fails: old packages kept" "old old " "$modules"
         check "$script, $step fails: nothing else touched" "0" "$touched"
         [ "$script" = update ] && check "$script, $step fails: old code restored" "2" "$restored"
     done
 done
+
+export CUT_OFF=1; run update_system; unset CUT_OFF
+check "leftovers of an update cut off by a power loss: succeeds" "0 new new  " "$rc $modules $left"
+
+export NO_MODULES=1; run update_system; unset NO_MODULES
+check "no packages to start from: installs them" "0 new new " "$rc $modules"
 
 export OLD_UI=1; run update_system; unset OLD_UI
 check "a UI that ignores NEXT_DIST_DIR keeps its page" "0 new " "$rc $page $left"
