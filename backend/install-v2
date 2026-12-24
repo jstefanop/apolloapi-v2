@@ -248,12 +248,10 @@ echo "NEXT_PUBLIC_POLLING_TIME_NODE=30000" >> .env
 echo "NEXTAUTH_SECRET='$NEXTAUTH_SECRET'" >> .env
 
 echo -e "${GREEN} ---> .env file created with random NEXTAUTH_SECRET${NC}"
-#increase timeout for sd card installs
-yarn install --network-timeout 600000
-# Install project dependencies using yarn
-yarn cache clean
-yarn
-echo -e "${GREEN} ---> Project UI dependencies installed using yarn${NC}"
+# Install project dependencies using npm
+npm install --no-audit --no-fund
+npm cache clean --force
+echo -e "${GREEN} ---> Project UI dependencies installed using npm${NC}"
 
 # Build the project
 yarn build

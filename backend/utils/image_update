@@ -102,13 +102,14 @@ if [ "$API_BRANCH" != "$UI_BRANCH" ]; then
     echo -e "${YELLOW} ---> API is on $API_BRANCH, UI is on $UI_BRANCH (developer image)${NC}" >&2
 fi
 
-yarn || fail "yarn install failed for the UI"
+npm install --no-audit --no-fund || fail "npm install failed for the UI"
 
 echo -e "${YELLOW} ---> Building UI (could take few minutes)${NC}"
 
 yarn build || fail "the UI build failed"
 
 yarn cache clean
+npm cache clean --force
 rm -rf .next/cache
 
 chown -R futurebit $APOLLO_DIR

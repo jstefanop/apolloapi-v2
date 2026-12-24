@@ -267,12 +267,10 @@ set_env_var "NEXT_PUBLIC_POLLING_TIME_NODE" "30000"
 set_env_var "NEXTAUTH_SECRET" "'$NEXTAUTH_SECRET'"
 
 echo -e "${GREEN} ---> .env file created with random NEXTAUTH_SECRET${NC}"
-#increase timeout for sd card installs
-yarn install --network-timeout 600000
-# Install project dependencies using yarn
-yarn cache clean
-yarn || fail "yarn install failed for the UI"
-echo -e "${GREEN} ---> Project UI dependencies installed using yarn${NC}"
+# Install project dependencies using npm
+npm install --no-audit --no-fund || fail "npm install failed for the UI"
+npm cache clean --force
+echo -e "${GREEN} ---> Project UI dependencies installed using npm${NC}"
 
 # Build the project
 yarn build || fail "the UI build failed"

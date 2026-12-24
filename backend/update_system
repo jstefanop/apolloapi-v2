@@ -50,7 +50,27 @@ echo -e "${YELLOW} ---> Updating UI modules${NC}"
 
 cd $APOLLO_DIR/apolloui-v2 || fail "cannot enter $APOLLO_DIR/apolloui-v2"
 
-yarn --ignore-engines || fail "could not install the UI modules"
+# npm only fetches and writes the packages that changed. Yarn rewrites them all.
+# A failed npm install can leave broken packages that a second run cannot
+# repair, so it works on a hard-linked copy of the ones in use.
+rm -rf .modules-new .modules-old
+mkdir .modules-new && cp package.json package-lock.json .npmrc .modules-new/ \
+    || fail "could not prepare the UI modules"
+if [ -d node_modules ] && ! cp -al node_modules .modules-new/; then
+    rm -rf .modules-new
+    fail "could not prepare the UI modules"
+fi
+# npm writes this file in place, which would change the original too.
+rm -f .modules-new/node_modules/.package-lock.json
+
+if ! (cd .modules-new && npm install --no-audit --no-fund); then
+    rm -rf .modules-new
+    fail "could not install the UI modules"
+fi
+
+[ -d node_modules ] && mv node_modules .modules-old
+mv .modules-new/node_modules node_modules
+rm -rf .modules-new
 
 echo "50" > $TMPFILE
 
@@ -61,6 +81,10 @@ rm -rf .next-new .next/cache
 
 if ! NEXT_DIST_DIR=.next-new yarn build; then
     rm -rf .next-new
+    if [ -d .modules-old ]; then
+        rm -rf node_modules
+        mv .modules-old node_modules
+    fi
     fail "could not build the UI"
 fi
 
@@ -69,8 +93,10 @@ if [ -d .next-new ]; then
     rm -rf .next-new/cache .next
     mv .next-new .next
 fi
+rm -rf .modules-old
 
 yarn cache clean
+npm cache clean --force
 
 echo "70" > $TMPFILE
 
